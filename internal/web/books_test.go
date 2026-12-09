@@ -287,3 +287,60 @@ func TestBookNewReturnsToOrigin(t *testing.T) {
 		t.Error("new book should default its cancel to the overview")
 	}
 }
+
+func TestBookCreateAndEditColor(t *testing.T) {
+	d := testutil.NewDB(t)
+	router := testRouter(t, d)
+	owner := seedUser(t, d, "owner", "pw", models.RoleUser)
+	session := sessionCookieFor(t, d, owner.ID)
+
+	_, token, csrf := authedGet(t, router, session, "/books/new")
+	create := authedPostForm(router, session, csrf, "/books", url.Values{
+		auth.CSRFFormField: {token}, "name": {"Coloured"}, "color": {"7"},
+	})
+	if create.Code != http.StatusSeeOther {
+		t.Fatalf("create = %d, want 303; body:\n%s", create.Code, create.Body.String())
+	}
+	bookURL := create.Header().Get("Location")
+	edit, _, _ := authedGet(t, router, session, bookURL+"/edit")
+	if !strings.Contains(edit.Body.String(), `name="color" value="7" checked`) {
+		t.Errorf("edit form does not preselect colour 7:\n%s", edit.Body.String())
+	}
+
+	_, token2, csrf2 := authedGet(t, router, session, bookURL+"/edit")
+	update := authedPostForm(router, session, csrf2, bookURL+"/edit", url.Values{
+		auth.CSRFFormField: {token2}, "name": {"Coloured"}, "color": {"3"}, "return": {bookURL},
+	})
+	if update.Code != http.StatusSeeOther {
+		t.Fatalf("update = %d, want 303", update.Code)
+	}
+	edit2, _, _ := authedGet(t, router, session, bookURL+"/edit")
+	if !strings.Contains(edit2.Body.String(), `name="color" value="3" checked`) {
+		t.Error("edited colour was not persisted")
+	}
+}
+
+func TestHomeCardsUseStoredBookColor(t *testing.T) {
+	d := testutil.NewDB(t)
+	router := testRouter(t, d)
+	ctx := context.Background()
+	owner := seedUser(t, d, "owner", "pw", models.RoleUser)
+	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Coloured", "", 5)
+	if _, err := models.CreateContact(ctx, d, book.ID, models.ContactInput{
+		FullName: "Zoe Zulu", PrimaryEmail: "zoe@example.test", Birthday: "1990-12-25",
+	}); err != nil {
+		t.Fatalf("create contact: %v", err)
+	}
+	session := sessionCookieFor(t, d, owner.ID)
+
+	home, _, _ := authedGet(t, router, session, "/")
+	body := home.Body.String()
+	if strings.Count(body, "book-color-5") < 2 {
+		t.Errorf("home should colour the book card and the recent card with 5:\n%s", body)
+	}
+
+	search, _, _ := authedGet(t, router, session, "/?q=Zoe")
+	if !strings.Contains(search.Body.String(), "book-color-5") {
+		t.Error("search result card did not use the stored book colour")
+	}
+}
