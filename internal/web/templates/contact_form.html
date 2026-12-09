@@ -8,6 +8,15 @@
 
   <label>{{t "contact_form.first_name"}} <input name="given_name" value="{{.D.GivenName}}" autofocus></label>
   <label>{{t "contact_form.last_name"}} <input name="family_name" value="{{.D.FamilyName}}"></label>
+  <label>{{t "contact_form.gender"}}
+    <select name="gender">
+      <option value="">{{t "gender.unspecified"}}</option>
+      <option value="F"{{if eq .D.Gender "F"}} selected{{end}}>{{t "gender.female"}}</option>
+      <option value="M"{{if eq .D.Gender "M"}} selected{{end}}>{{t "gender.male"}}</option>
+      <option value="O"{{if eq .D.Gender "O"}} selected{{end}}>{{t "gender.other"}}</option>
+    </select>
+  </label>
+  <label>{{t "contact_form.categories"}} <input name="categories" value="{{.D.CategoriesText}}"></label>
 
   <fieldset class="field-group">
     <legend>{{t "contact_form.emails"}}</legend>

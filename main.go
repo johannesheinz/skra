@@ -87,6 +87,11 @@ func serve() error {
 	} else if n > 0 {
 		logger.Info("backfilled sort keys", "contacts", n)
 	}
+	if n, err := models.BackfillContactCategories(context.Background(), database); err != nil {
+		return err
+	} else if n > 0 {
+		logger.Info("backfilled contact categories", "contacts", n)
+	}
 
 	server, err := web.New(cfg, database, logger)
 	if err != nil {

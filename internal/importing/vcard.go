@@ -21,6 +21,8 @@ type Record struct {
 	Org          string
 	Email        string
 	Phone        string
+	Emails       []string // every EMAIL value, for de-duplication
+	Phones       []string // every TEL value, for de-duplication
 	Birthday     string
 	UID          string
 	CanonicalRaw string
@@ -69,6 +71,16 @@ func parseCard(block string) (Record, error) {
 		UID:       uid,
 		PhotoData: photo,
 	}
+	for _, f := range card[vcard.FieldEmail] {
+		if value := strings.TrimSpace(f.Value); value != "" {
+			rec.Emails = append(rec.Emails, value)
+		}
+	}
+	for _, f := range card[vcard.FieldTelephone] {
+		if value := strings.TrimSpace(f.Value); value != "" {
+			rec.Phones = append(rec.Phones, value)
+		}
+	}
 
 	// Photos are stored separately, so strip PHOTO from the canonical record.
 	delete(card, vcard.FieldPhoto)
@@ -88,26 +100,6 @@ func parseCard(block string) (Record, error) {
 	}
 	rec.CanonicalRaw = buf.String()
 	return rec, nil
-}
-
-// BuildCanonicalRaw produces a vCard 4.0 string from structured fields, used when a uid must be re-minted (create-new on collision).
-func BuildCanonicalRaw(fullName, org, email, phone, uid string) string {
-	card := vcard.Card{}
-	card.SetValue(vcard.FieldFormattedName, fullName)
-	if org != "" {
-		card.SetValue(vcard.FieldOrganization, org)
-	}
-	if email != "" {
-		card.SetValue(vcard.FieldEmail, email)
-	}
-	if phone != "" {
-		card.SetValue(vcard.FieldTelephone, phone)
-	}
-	card.SetValue(vcard.FieldUID, uid)
-	vcard.ToV4(card)
-	var buf bytes.Buffer
-	_ = vcard.NewEncoder(&buf).Encode(card)
-	return buf.String()
 }
 
 // extractPhoto returns decoded photo bytes from a card's PHOTO, handling both the vCard 4.0 data: URI form and the 3.0 base64-encoded form.
