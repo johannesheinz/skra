@@ -26,14 +26,20 @@ Access to a book is granted per user at one of two levels:
 A manager can grant access to an existing user by username, or create a new account scoped to that book (never an admin).
 Admins implicitly have access to every book.
 
+Each book has a selectable colour from a 12-swatch palette, set on create and editable from the book's edit page (manager/admin).
+The colour tints the book card, the dashboard’s birthday/recent cards, and search results.
+
 ## Contacts
 
-A contact holds rich, multi-value details: given and family name, any number of typed emails, phones, and postal addresses, links, organization, title, a birthday, and a note, plus a photo.
+A contact holds rich, multi-value details: given and family name, any number of typed emails, phones, and postal addresses, links, organization, title, a birthday, gender, category tags, and a note, plus a photo.
 
 - **Adding and editing:** multi-value fields use repeatable rows — a round **+** button adds a row, and each row has a remove control.
   Uploading a photo runs it through the image pipeline automatically (orientation fixed, metadata stripped, downscaled).
 - **Birthdays:** tick **no year** to record a month and day without a year (the year field disappears); untick it to bring the year back.
-- **The list view** offers a search box (substring match over name, organization, email, and phone), sorting (first name, last name, age, or postal code + country) with an ascending/descending toggle, and a choice of page size — including "all".
+- **Category tags** are free-form labels edited as a comma-separated list and shown as pills on the contact.
+  The book page lists every tag in use as filter chips (sorted alphabetically); selecting several matches contacts carrying **any** of them.
+- **Relations** from imported vCards (spouse, child, parent, …) are displayed on the contact page; a relation whose target contact is in the same book links to it.
+- **The list view** offers a search box (substring match over name, organization, email, and phone), the category filter, sorting (first name, last name, age, or postal code + country) with an ascending/descending toggle, and a choice of page size — including "all".
   Your sort and page-size choices are saved and applied automatically.
 
 ## Landing page
@@ -53,11 +59,11 @@ Shared pages are read-only, are marked `noindex`, and load no third-party resour
 
 ## Import and export
 
-- **Import (vCard `.vcf`):** upload a file, review a dry-run preview (counts of new, duplicate, and malformed cards), then commit.
-  Duplicates — matched by UID, then email — can be skipped or imported as new.
-  Requires a manager grant on the target book.
-  One bad card never aborts the batch.
-- **Create-and-import:** an admin can create a new address book and import a file into it in a single step from the books overview.
+- **Import (vCard `.vcf`):** one flow at `/import` — choose an existing writable book or create a new one, upload, review a dry-run preview, then commit.
+  The preview can match duplicates on **UID**, **email** (Gmail dots/`+tags` always folded), **phone** (digits only), and **name + birthday** (month/day; year ignored); any selected key counts (OR).
+  Duplicates can be skipped, imported as new, or merged into the existing contact (union emails/phones/addresses/categories, fill blanks, keep the stored photo and UID). A per-row **Exclude** checkbox keeps a single row as new while the remaining duplicates follow the chosen action.
+  One bad card never aborts the batch; cancel removes a newly created empty book.
+  Requires write access on the target book.
 - **Export:** a whole book or a single contact as vCard (photos embedded), or a whole book as CSV (sanitized against spreadsheet formula injection).
 
 ## Personalization
