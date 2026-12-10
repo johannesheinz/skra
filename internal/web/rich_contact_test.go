@@ -40,9 +40,11 @@ func TestRichContactMultiValueRoundTrip(t *testing.T) {
 		"adr_postal":  {"12345"},
 		"adr_country": {"Country"},
 		// links + scalars
-		"url_value": {"https://jane.test"},
-		"birthday":  {"1990-04-01"},
-		"note":      {"a note"},
+		"url_value":  {"https://jane.test"},
+		"birthday":   {"1990-04-01"},
+		"gender":     {"F"},
+		"categories": {"Member, Musiker"},
+		"note":       {"a note"},
 	}
 	create := authedPostForm(router, session, csrf, bookURL+"/contacts", form)
 	if create.Code != http.StatusSeeOther {
@@ -57,6 +59,7 @@ func TestRichContactMultiValueRoundTrip(t *testing.T) {
 	for _, want := range []string{
 		"jane@work.test", "jane@home.test", "15551111", "15552222",
 		"1 Main St", "Townsville", "https://jane.test", "a note",
+		`class="tag"`, "Member", "Musiker", "gender-icon", "♀",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("detail missing %q", want)
@@ -72,6 +75,9 @@ func TestRichContactMultiValueRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(eb, "jane@home.test") || !strings.Contains(eb, "15552222") {
 		t.Error("edit form missing secondary values")
+	}
+	if !strings.Contains(eb, `value="Member, Musiker"`) {
+		t.Error("edit form missing categories")
 	}
 
 	// The cached primary email is the first one (used by list/search).

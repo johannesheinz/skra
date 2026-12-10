@@ -60,24 +60,97 @@ func TestParseVCardsStripsBOMAndPhoto(t *testing.T) {
 	}
 }
 
-func TestAnalyzeDedup(t *testing.T) {
+func TestAnalyzeDedupDefaultKeys(t *testing.T) {
 	recs := []Record{
 		{FullName: "A", UID: "u1", Email: "a@x.test"},
 		{FullName: "B", UID: "u2", Email: "b@x.test"}, // new
-		{FullName: "A2", UID: "u1"},                   // dup by UID (existing)
+		{FullName: "A2", UID: "u1"},                   // dup by UID (stored)
 		{FullName: "C", Email: "b@x.test"},            // dup by email (intra-batch)
 	}
-	existingUIDs := map[string]bool{"u1": true}
-	existingEmails := map[string]bool{}
+	existing := []Candidate{{ID: 7, UID: "u1", Name: "A", Emails: []string{"a@x.test"}}}
 
-	classified, summary := Analyze(recs, existingUIDs, existingEmails)
+	classified, summary := Analyze(recs, existing, DefaultSpec())
 	if summary.New != 1 || summary.Duplicate != 3 {
 		t.Errorf("summary = %+v, want New 1 Duplicate 3", summary)
 	}
 	if classified[1].Duplicate {
 		t.Error("record B should be new")
 	}
-	if !classified[0].Duplicate || !classified[2].Duplicate || !classified[3].Duplicate {
-		t.Error("expected records 0,2,3 to be duplicates")
+	if !classified[0].Duplicate || classified[0].ExistingID != 7 || classified[0].MatchKey != "uid" {
+		t.Errorf("record 0 = %+v, want stored UID match", classified[0])
+	}
+	if !classified[2].Duplicate || classified[2].ExistingID != 7 {
+		t.Errorf("record 2 = %+v, want stored UID match", classified[2])
+	}
+	if !classified[3].Duplicate || classified[3].ExistingID != 0 || !classified[3].Batch {
+		t.Errorf("record 3 = %+v, want intra-batch email match", classified[3])
+	}
+}
+
+func TestAnalyzeSelectableKeys(t *testing.T) {
+	existing := []Candidate{{
+		ID: 1, UID: "keep", Name: "Jörg Müller", Birthday: "1990-01-01",
+		Emails: []string{"j.doe+news@gmail.com"}, Phones: []string{"0721-123456"},
+	}}
+	recs := []Record{{
+		FullName: "Jorg Muller", Birthday: "1985-01-01",
+		Emails: []string{"JDoe@googlemail.com"}, Phones: []string{" 0721\t123456 "},
+	}}
+
+	// Email matching always folds Gmail dots and +tags, and googlemail=gmail.
+	classifiedEmail, summaryEmail := Analyze(recs, existing, Spec{ByEmail: true})
+	if summaryEmail.Duplicate != 1 || classifiedEmail[0].MatchKey != "email" {
+		t.Errorf("gmail folding did not match: %+v %+v", summaryEmail, classifiedEmail[0])
+	}
+	if _, summary := Analyze(recs, existing, DefaultSpec()); summary.Duplicate != 1 {
+		t.Errorf("default keys did not fold gmail: %+v", summary)
+	}
+	// Phone formatting.
+	if _, summary := Analyze(recs, existing, Spec{ByPhone: true}); summary.Duplicate != 1 {
+		t.Errorf("phone did not match: %+v", summary)
+	}
+	// Name + birthday, diacritic-folded and year-insensitive.
+	classified, summary := Analyze(recs, existing, Spec{ByNameBirthday: true})
+	if summary.Duplicate != 1 || classified[0].MatchKey != "name_birthday" {
+		t.Errorf("name+birthday did not match: %+v %+v", summary, classified[0])
+	}
+	differentDay := []Record{{FullName: "Jorg Muller", Birthday: "1985-02-01"}}
+	if _, summary := Analyze(differentDay, existing, Spec{ByNameBirthday: true}); summary.Duplicate != 0 {
+		t.Errorf("different month/day matched: %+v", summary)
+	}
+	yearless := []Record{{FullName: "Jorg Muller", Birthday: "--01-01"}}
+	if _, summary := Analyze(yearless, existing, Spec{ByNameBirthday: true}); summary.Duplicate != 1 {
+		t.Errorf("yearless birthday did not match: %+v", summary)
+	}
+	// No keys selected: nothing matches.
+	if _, summary := Analyze(recs, existing, Spec{}); summary.Duplicate != 0 {
+		t.Errorf("empty spec matched: %+v", summary)
+	}
+
+	// Folding is Gmail-specific: dots/+tags on other domains stay significant.
+	other := []Record{{FullName: "X", Emails: []string{"j.doe+tag@example.com"}}}
+	otherExisting := []Candidate{{ID: 2, Emails: []string{"jdoe@example.com"}}}
+	if _, summary := Analyze(other, otherExisting, Spec{ByEmail: true}); summary.Duplicate != 0 {
+		t.Errorf("non-gmail address was folded unexpectedly: %+v", summary)
+	}
+}
+
+func TestAnalyzeChainReferencesFirstMatch(t *testing.T) {
+	recs := []Record{
+		{FullName: "First", Emails: []string{"same@x.test"}},
+		{FullName: "Second", Emails: []string{"same@x.test"}},
+		{FullName: "Third", Emails: []string{"same@x.test"}},
+	}
+	classified, summary := Analyze(recs, nil, Spec{ByEmail: true})
+	if summary.Duplicate != 2 {
+		t.Fatalf("duplicates = %d, want 2", summary.Duplicate)
+	}
+	for i := 1; i < 3; i++ {
+		if classified[i].MatchedName != "First" {
+			t.Errorf("record %d matched %q, want First", i, classified[i].MatchedName)
+		}
+		if !classified[i].Batch {
+			t.Errorf("record %d should be an in-file match", i)
+		}
 	}
 }

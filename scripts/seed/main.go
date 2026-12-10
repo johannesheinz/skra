@@ -176,6 +176,25 @@ func generateContact(i int) (models.ContactInput, []byte) {
 	if i%6 == 0 {
 		in.Note = "Met via " + orgs[(i+3)%len(orgs)] + "."
 	}
+	switch i % 6 {
+	case 0, 2:
+		in.Gender = "F"
+	case 1, 3:
+		in.Gender = "M"
+	case 4:
+		in.Gender = "O"
+	}
+	// Most contacts get 1–3 categories; every seventh gets none so the empty case is visible too.
+	if i%7 != 0 {
+		seen := map[string]bool{}
+		for k := 0; k < 1+i%3; k++ {
+			c := categories[(i*5+k)%len(categories)]
+			if !seen[c] {
+				seen[c] = true
+				in.Categories = append(in.Categories, c)
+			}
+		}
+	}
 	if i%9 == 0 {
 		in.URLs = []string{"https://demo.test/" + slug}
 	}
@@ -267,4 +286,6 @@ var (
 	orgs       = []string{"Acme", "Globex", "Initech", "Umbrella", "Hooli", "Soylent", "Stark Industries", "Wayne Enterprises"}
 	titles     = []string{"Engineer", "Designer", "Manager", "Analyst", "Director", "Consultant", "Researcher", "Coordinator"}
 	cities     = []string{"Portland", "Austin", "Denver", "Seattle", "Boston", "Atlanta", "Chicago", "Madison"}
+	// Demo tags deliberately use an English corporate/friends-and-family vocabulary.
+	categories = []string{"Work", "Friends", "Family", "Book Club", "Hiking", "Cycling", "Running", "Board Games", "Photography", "Neighbors", "College", "Volunteering", "Parents", "Tech", "Design", "Leadership", "Wine Club", "Travel"}
 )

@@ -13,40 +13,24 @@ import (
 	"github.com/johannesheinz/skra/internal/auth"
 	"github.com/johannesheinz/skra/internal/models"
 	"github.com/johannesheinz/skra/internal/testutil"
+	"github.com/johannesheinz/skra/internal/vcardio"
 )
 
-const importVCF = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jane Doe\r\nEMAIL:jane@acme.test\r\nUID:uid-jane\r\nEND:VCARD\r\n" +
+const importVCF = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jane Doe\r\nEMAIL:jane@acme.test\r\nTEL:+49 721 123\r\nBDAY:1990-04-01\r\nUID:uid-jane\r\nCATEGORIES:Member\r\nEND:VCARD\r\n" +
 	"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob Roe\r\nEMAIL:bob@roe.test\r\nEND:VCARD\r\n"
 
-func uploadVCF(t *testing.T, router http.Handler, session, csrf *http.Cookie, url_, token, body string) *httptest.ResponseRecorder {
+func uploadImport(t *testing.T, router http.Handler, session, csrf *http.Cookie, token, target, name, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	_ = mw.WriteField(auth.CSRFFormField, token)
-	fw, _ := mw.CreateFormFile("file", "contacts.vcf")
-	_, _ = fw.Write([]byte(body))
-	_ = mw.Close()
-
-	req := httptest.NewRequest(http.MethodPost, url_, &buf)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.AddCookie(session)
-	req.AddCookie(csrf)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	return rec
-}
-
-func uploadNewBookVCF(t *testing.T, router http.Handler, session, csrf *http.Cookie, token, name, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField(auth.CSRFFormField, token)
+	_ = mw.WriteField("book", target)
 	_ = mw.WriteField("name", name)
 	fw, _ := mw.CreateFormFile("file", "contacts.vcf")
 	_, _ = fw.Write([]byte(body))
 	_ = mw.Close()
 
-	req := httptest.NewRequest(http.MethodPost, "/books/import", &buf)
+	req := httptest.NewRequest(http.MethodPost, "/import", &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.AddCookie(session)
 	req.AddCookie(csrf)
@@ -55,58 +39,79 @@ func uploadNewBookVCF(t *testing.T, router http.Handler, session, csrf *http.Coo
 	return rec
 }
 
-func TestBookImportNewCreatesBookAndImports(t *testing.T) {
+// stageImport uploads the file and follows the redirect to the preview page,
+// returning the preview URL, body, and a fresh CSRF token/cookie for the commit.
+func stageImport(t *testing.T, router http.Handler, session, csrf *http.Cookie, token, target, name, body string) (string, string, string, *http.Cookie) {
+	t.Helper()
+	rec := uploadImport(t, router, session, csrf, token, target, name, body)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("upload = %d, want 303; body:\n%s", rec.Code, rec.Body.String())
+	}
+	previewURL := rec.Header().Get("Location")
+	if !strings.HasPrefix(previewURL, "/import/") {
+		t.Fatalf("redirect location = %q, want /import/{token}", previewURL)
+	}
+	preview, token2, csrf2 := authedGet(t, router, session, previewURL)
+	if preview.Code != http.StatusOK {
+		t.Fatalf("preview = %d, want 200", preview.Code)
+	}
+	return previewURL, preview.Body.String(), token2, csrf2
+}
+
+func TestImportFlow(t *testing.T) {
 	d := testutil.NewDB(t)
 	router := testRouter(t, d)
 	ctx := context.Background()
-	admin := seedUser(t, d, "admin", "pw", models.RoleAdmin)
-	session := sessionCookieFor(t, d, admin.ID)
+	owner := seedUser(t, d, "owner", "pw", models.RoleUser)
+	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Book", "")
+	session := sessionCookieFor(t, d, owner.ID)
 
-	_, token, csrf := authedGet(t, router, session, "/books")
-	rec := uploadNewBookVCF(t, router, session, csrf, token, "Imported Team", importVCF)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Imported 2 contacts") {
-		t.Fatalf("create+import = %d, body:\n%s", rec.Code, rec.Body.String())
+	_, token, csrf := authedGet(t, router, session, "/import?book="+book.PublicID)
+	previewURL, body, commitToken, commitCSRF := stageImport(t, router, session, csrf, token, book.PublicID, "", importVCF)
+	if !strings.Contains(body, "data-summary-new>2</strong> of <strong>2</strong> new") || !strings.Contains(body, "Jane Doe") || !strings.Contains(body, "1990-04-01") {
+		t.Fatalf("preview missing expected content:\n%s", body)
 	}
 
-	// The book was created and holds both contacts.
-	books, _ := models.ListAddressBooks(ctx, d, admin)
-	var foundID int64
-	for i := range books {
-		if books[i].Name == "Imported Team" {
-			foundID = books[i].ID
-		}
+	commit := authedPostForm(router, session, commitCSRF, previewURL+"/commit", url.Values{
+		auth.CSRFFormField: {commitToken}, "action": {"skip"},
+	})
+	if commit.Code != http.StatusOK || !strings.Contains(commit.Body.String(), "Imported 2 contacts") {
+		t.Fatalf("commit = %d, body:\n%s", commit.Code, commit.Body.String())
 	}
-	if foundID == 0 {
-		t.Fatalf("new book not created; have %+v", books)
-	}
-	contacts, total, _ := models.ListContacts(ctx, d, foundID, "", "", false, 50, 0)
+
+	contacts, total, _ := models.ListContacts(ctx, d, book.ID, "", "", false, 50, 0)
 	if total != 2 || len(contacts) != 2 {
-		t.Errorf("imported book total=%d, want 2", total)
+		t.Errorf("after import total=%d, want 2", total)
+	}
+	categories, _ := models.ListCategories(ctx, d, book.ID)
+	if len(categories) != 1 || categories[0] != "Member" {
+		t.Errorf("imported categories = %v, want [Member]", categories)
 	}
 }
 
-func TestBookImportNewAllowedForNonAdmin(t *testing.T) {
+func TestImportNewBookAllowedForNonAdmin(t *testing.T) {
 	d := testutil.NewDB(t)
 	router := testRouter(t, d)
 	ctx := context.Background()
 	user := seedUser(t, d, "alice", "pw", models.RoleUser)
 	session := sessionCookieFor(t, d, user.ID)
 
-	// Creating (and importing into) a book is open to any user, matching the
-	// open "New address book" action, so the overview links to the import page...
 	page, token, csrf := authedGet(t, router, session, "/books")
-	if !strings.Contains(page.Body.String(), `href="/books/import"`) {
-		t.Error("non-admin should see the import action on the overview")
+	if !strings.Contains(page.Body.String(), `href="/import"`) {
+		t.Error("user should see the import action on the overview")
 	}
-	// ...the import page renders for them...
-	if form := get(router, "/books/import", session); form.Code != http.StatusOK {
-		t.Errorf("import page for non-admin = %d, want 200", form.Code)
+	if form := get(router, "/import", session); form.Code != http.StatusOK {
+		t.Errorf("import page = %d, want 200", form.Code)
 	}
-	// ...and the import succeeds, creating a book they own.
-	rec := uploadNewBookVCF(t, router, session, csrf, token, "Alice's Import", importVCF)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Imported 2 contacts") {
-		t.Fatalf("non-admin create+import = %d, body:\n%s", rec.Code, rec.Body.String())
+
+	previewURL, _, commitToken, commitCSRF := stageImport(t, router, session, csrf, token, "new", "Alice's Import", importVCF)
+	commit := authedPostForm(router, session, commitCSRF, previewURL+"/commit", url.Values{
+		auth.CSRFFormField: {commitToken}, "action": {"skip"},
+	})
+	if commit.Code != http.StatusOK || !strings.Contains(commit.Body.String(), "Imported 2 contacts") {
+		t.Fatalf("commit = %d, body:\n%s", commit.Code, commit.Body.String())
 	}
+
 	books, _ := models.ListAddressBooks(ctx, d, user)
 	found := false
 	for i := range books {
@@ -116,44 +121,6 @@ func TestBookImportNewAllowedForNonAdmin(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("imported book not created for non-admin; have %+v", books)
-	}
-}
-
-func TestImportVCardFlow(t *testing.T) {
-	d := testutil.NewDB(t)
-	router := testRouter(t, d)
-	ctx := context.Background()
-	owner := seedUser(t, d, "owner", "pw", models.RoleUser)
-	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Book", "")
-	session := sessionCookieFor(t, d, owner.ID)
-	importURL := "/books/" + book.PublicID + "/import"
-
-	// Upload → preview shows 2 new.
-	_, token, csrf := authedGet(t, router, session, importURL)
-	preview := uploadVCF(t, router, session, csrf, importURL, token, importVCF)
-	if preview.Code != http.StatusOK {
-		t.Fatalf("upload preview = %d, want 200", preview.Code)
-	}
-	body := preview.Body.String()
-	if !strings.Contains(body, "2 contacts parsed") || !strings.Contains(body, "Jane Doe") {
-		t.Fatalf("preview missing expected content:\n%s", body)
-	}
-	stageToken := extractHidden(t, body, "token")
-
-	// Commit (skip duplicates) → 2 inserted.
-	commitCSRF := cookieByName(preview.Result().Cookies(), auth.CSRFCookieName)
-	commitToken := extractCSRF(t, body)
-	commit := authedPostForm(router, session, commitCSRF, importURL+"/commit", url.Values{
-		auth.CSRFFormField: {commitToken}, "token": {stageToken}, "action": {"skip"},
-	})
-	if commit.Code != http.StatusOK || !strings.Contains(commit.Body.String(), "Imported 2 contacts") {
-		t.Fatalf("commit = %d, body:\n%s", commit.Code, commit.Body.String())
-	}
-
-	// Contacts now exist in the book.
-	contacts, total, _ := models.ListContacts(ctx, d, book.ID, "", "", false, 50, 0)
-	if total != 2 || len(contacts) != 2 {
-		t.Errorf("after import total=%d, want 2", total)
 	}
 }
 
@@ -170,22 +137,48 @@ func TestImportSkipsDuplicates(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	session := sessionCookieFor(t, d, owner.ID)
-	importURL := "/books/" + book.PublicID + "/import"
 
-	_, token, csrf := authedGet(t, router, session, importURL)
-	preview := uploadVCF(t, router, session, csrf, importURL, token, importVCF)
-	body := preview.Body.String()
-	if !strings.Contains(body, "1 new") || !strings.Contains(body, "1 duplicate") {
+	_, token, csrf := authedGet(t, router, session, "/import?book="+book.PublicID)
+	previewURL, body, commitToken, commitCSRF := stageImport(t, router, session, csrf, token, book.PublicID, "", importVCF)
+	if !strings.Contains(body, "data-summary-new>1</strong> of <strong>2</strong> new") || !strings.Contains(body, "data-summary-duplicate>1</strong>") || !strings.Contains(body, "Existing Jane") {
 		t.Errorf("preview should show 1 new / 1 duplicate:\n%s", body)
 	}
-	stageToken := extractHidden(t, body, "token")
-	commitToken := extractCSRF(t, body)
-	commitCSRF := cookieByName(preview.Result().Cookies(), auth.CSRFCookieName)
-	commit := authedPostForm(router, session, commitCSRF, importURL+"/commit", url.Values{
-		auth.CSRFFormField: {commitToken}, "token": {stageToken}, "action": {"skip"},
+	commit := authedPostForm(router, session, commitCSRF, previewURL+"/commit", url.Values{
+		auth.CSRFFormField: {commitToken}, "action": {"skip"},
 	})
 	if !strings.Contains(commit.Body.String(), "Imported 1 contact") {
 		t.Errorf("expected 1 imported, got:\n%s", commit.Body.String())
+	}
+}
+
+func TestImportExcludeRowImportsAsNew(t *testing.T) {
+	d := testutil.NewDB(t)
+	router := testRouter(t, d)
+	ctx := context.Background()
+	owner := seedUser(t, d, "owner", "pw", models.RoleUser)
+	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Book", "")
+	if _, err := d.ExecWrite(ctx,
+		`INSERT INTO contacts (public_id, address_book_id, full_name, vcard_raw, uid, etag)
+		 VALUES ('pid', ?, 'Existing Jane', 'BEGIN:VCARD', 'uid-jane', 'e')`, book.ID); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	session := sessionCookieFor(t, d, owner.ID)
+
+	_, token, csrf := authedGet(t, router, session, "/import?book="+book.PublicID)
+	previewURL, body, commitToken, commitCSRF := stageImport(t, router, session, csrf, token, book.PublicID, "", importVCF)
+	if !strings.Contains(body, `name="exclude" value="0"`) {
+		t.Fatalf("duplicate row has no exclude checkbox:\n%s", body)
+	}
+
+	commit := authedPostForm(router, session, commitCSRF, previewURL+"/commit", url.Values{
+		auth.CSRFFormField: {commitToken}, "action": {"skip"}, "criteria": {"1"},
+		"key": {"uid", "email"}, "exclude": {"0"},
+	})
+	if commit.Code != http.StatusOK || !strings.Contains(commit.Body.String(), "Imported 2 contacts") {
+		t.Fatalf("commit = %d, body:\n%s", commit.Code, commit.Body.String())
+	}
+	if _, total, _ := models.ListContacts(ctx, d, book.ID, "", "", false, 50, 0); total != 3 {
+		t.Errorf("after excluded duplicate total=%d, want 3 (stored + new Jane + Bob)", total)
 	}
 }
 
@@ -201,22 +194,126 @@ func TestImportRequiresManager(t *testing.T) {
 		book.ID, viewer.ID, models.AccessViewer); err != nil {
 		t.Fatalf("grant: %v", err)
 	}
-	if rec, _, _ := authedGet(t, router, sessionCookieFor(t, d, viewer.ID), "/books/"+book.PublicID+"/import"); rec.Code != http.StatusForbidden {
-		t.Errorf("viewer import page = %d, want 403", rec.Code)
+	session := sessionCookieFor(t, d, viewer.ID)
+
+	// The book is not offered as a target, and posting it directly is refused.
+	form, token, csrf := authedGet(t, router, session, "/import")
+	if strings.Contains(form.Body.String(), book.PublicID) {
+		t.Error("viewer should not be offered a read-only book as an import target")
+	}
+	rec := uploadImport(t, router, session, csrf, token, book.PublicID, "", importVCF)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("viewer upload = %d, want 403", rec.Code)
 	}
 }
 
-// extractHidden pulls a hidden input's value by name from rendered HTML.
-func extractHidden(t *testing.T, body, name string) string {
-	t.Helper()
-	marker := `name="` + name + `" value="`
-	i := strings.Index(body, marker)
-	if i < 0 {
-		t.Fatalf("hidden field %q not found", name)
+func TestImportCancelRemovesEmptyBook(t *testing.T) {
+	d := testutil.NewDB(t)
+	router := testRouter(t, d)
+	ctx := context.Background()
+	owner := seedUser(t, d, "owner", "pw", models.RoleUser)
+	session := sessionCookieFor(t, d, owner.ID)
+
+	_, token, csrf := authedGet(t, router, session, "/import")
+	previewURL, _, commitToken, commitCSRF := stageImport(t, router, session, csrf, token, "new", "Cancelled Import", importVCF)
+	cancel := authedPostForm(router, session, commitCSRF, previewURL+"/cancel", url.Values{
+		auth.CSRFFormField: {commitToken},
+	})
+	if cancel.Code != http.StatusSeeOther {
+		t.Fatalf("cancel = %d, want 303", cancel.Code)
 	}
-	rest := body[i+len(marker):]
-	end := strings.IndexByte(rest, '"')
-	return rest[:end]
+	books, _ := models.ListAddressBooks(ctx, d, owner)
+	for i := range books {
+		if books[i].Name == "Cancelled Import" {
+			t.Error("cancelled import left its empty book behind")
+		}
+	}
+}
+
+func TestImportUpdateExistingMerges(t *testing.T) {
+	d := testutil.NewDB(t)
+	router := testRouter(t, d)
+	ctx := context.Background()
+	owner := seedUser(t, d, "owner", "pw", models.RoleUser)
+	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Book", "")
+	existing, err := models.CreateContact(ctx, d, book.ID, models.ContactInput{
+		GivenName: "Jane", FamilyName: "Doe", PrimaryEmail: "jane@acme.test",
+		Phones:     []vcardio.Typed{{Type: "home", Value: "0721 111"}},
+		Addresses:  []vcardio.Address{{Type: "home", Street: "1 Main", City: "Town", PostalCode: "11111"}},
+		Categories: []string{"Member"},
+	})
+	if err != nil {
+		t.Fatalf("seed contact: %v", err)
+	}
+	session := sessionCookieFor(t, d, owner.ID)
+
+	vcf := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:other-uid\r\nFN:Jane Doe\r\nN:Doe;Jane;;;\r\n" +
+		"EMAIL:jane@acme.test\r\nTEL;TYPE=cell:+49 172 222\r\n" +
+		"ADR;TYPE=home:;;2 Side;Town;;12345;Germany\r\nCATEGORIES:Friends\r\nEND:VCARD\r\n"
+
+	_, token, csrf := authedGet(t, router, session, "/import?book="+book.PublicID)
+	previewURL, body, commitToken, commitCSRF := stageImport(t, router, session, csrf, token, book.PublicID, "", vcf)
+	if !strings.Contains(body, "data-summary-duplicate>1</strong>") || !strings.Contains(body, "<strong>jane@acme.test</strong>") {
+		t.Fatalf("preview should show a duplicate:\n%s", body)
+	}
+
+	commit := authedPostForm(router, session, commitCSRF, previewURL+"/commit", url.Values{
+		auth.CSRFFormField: {commitToken}, "action": {"update"}, "criteria": {"1"},
+		"key": {"uid", "email"},
+	})
+	if commit.Code != http.StatusOK || !strings.Contains(commit.Body.String(), "updated 1 contact") {
+		t.Fatalf("update commit = %d, body:\n%s", commit.Code, commit.Body.String())
+	}
+
+	if _, total, _ := models.ListContacts(ctx, d, book.ID, "", "", false, 50, 0); total != 1 {
+		t.Fatalf("after merge total=%d, want 1", total)
+	}
+	contact, details, err := models.GetContactDetails(ctx, d, existing.PublicID)
+	if err != nil {
+		t.Fatalf("GetContactDetails: %v", err)
+	}
+	if contact.UID != existing.UID {
+		t.Errorf("uid changed: %q -> %q", existing.UID, contact.UID)
+	}
+	if len(details.Phones) != 2 {
+		t.Errorf("phones = %+v, want 2 unioned", details.Phones)
+	}
+	if len(details.Addresses) != 2 {
+		t.Errorf("addresses = %+v, want 2 unioned", details.Addresses)
+	}
+	if len(details.Categories) != 2 {
+		t.Errorf("categories = %+v, want Member + Friends", details.Categories)
+	}
+}
+
+func TestImportPreviewFragmentOnHX(t *testing.T) {
+	d := testutil.NewDB(t)
+	router := testRouter(t, d)
+	ctx := context.Background()
+	owner := seedUser(t, d, "owner", "pw", models.RoleUser)
+	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Book", "")
+	session := sessionCookieFor(t, d, owner.ID)
+
+	_, token, csrf := authedGet(t, router, session, "/import?book="+book.PublicID)
+	previewURL, _, _, _ := stageImport(t, router, session, csrf, token, book.PublicID, "", importVCF)
+
+	req := httptest.NewRequest(http.MethodGet, previewURL+"?criteria=1&key=phone", nil)
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(session)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fragment = %d, want 200", rec.Code)
+	}
+	if strings.Contains(body, "<!doctype html>") {
+		t.Error("HX response should be a fragment, not a full page")
+	}
+	for _, want := range []string{"import-summary", `name="csrf_token"`, `name="key" value="phone"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("fragment missing %q:\n%s", want, body)
+		}
+	}
 }
 
 func TestImportRejectsUnknownAction(t *testing.T) {
@@ -226,23 +323,17 @@ func TestImportRejectsUnknownAction(t *testing.T) {
 	owner := seedUser(t, d, "owner", "pw", models.RoleUser)
 	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Book", "")
 	session := sessionCookieFor(t, d, owner.ID)
-	importURL := "/books/" + book.PublicID + "/import"
 
-	_, token, csrf := authedGet(t, router, session, importURL)
-	preview := uploadVCF(t, router, session, csrf, importURL, token, importVCF)
-	body := preview.Body.String()
-	stageToken := extractHidden(t, body, "token")
-	commitCSRF := cookieByName(preview.Result().Cookies(), auth.CSRFCookieName)
-	commitToken := extractCSRF(t, body)
+	_, token, csrf := authedGet(t, router, session, "/import?book="+book.PublicID)
+	previewURL, _, commitToken, commitCSRF := stageImport(t, router, session, csrf, token, book.PublicID, "", importVCF)
 
 	// An unknown action is rejected (no silent default to skip).
-	rec := authedPostForm(router, session, commitCSRF, importURL+"/commit", url.Values{
-		auth.CSRFFormField: {commitToken}, "token": {stageToken}, "action": {"bogus"},
+	rec := authedPostForm(router, session, commitCSRF, previewURL+"/commit", url.Values{
+		auth.CSRFFormField: {commitToken}, "action": {"bogus"},
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("unknown action = %d, want 400", rec.Code)
 	}
-	// Nothing was imported.
 	if _, total, _ := models.ListContacts(ctx, d, book.ID, "", "", false, 50, 0); total != 0 {
 		t.Errorf("contacts imported despite invalid action: %d", total)
 	}
