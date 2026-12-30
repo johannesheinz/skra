@@ -189,3 +189,50 @@ func TestListAddressBooksScoping(t *testing.T) {
 		t.Errorf("bob sees %d books, want 2 (his own + granted)", len(bobList))
 	}
 }
+
+func TestAddressBookColorSelection(t *testing.T) {
+	d := testutil.NewDB(t)
+	ctx := context.Background()
+	owner, _ := models.CreateUser(ctx, d, "owner", "o@example.com", "h", models.RoleUser)
+
+	book, err := models.CreateAddressBook(ctx, d, owner.ID, "Coloured", "", 5)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if book.Color() != 5 {
+		t.Errorf("created colour = %d, want 5", book.Color())
+	}
+	got, err := models.GetAddressBookByPublicID(ctx, d, book.PublicID)
+	if err != nil || got.Color() != 5 {
+		t.Fatalf("get colour = %d, %v; want 5", got.Color(), err)
+	}
+
+	if err := models.UpdateAddressBook(ctx, d, book.ID, "Coloured", "", 9); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	got, _ = models.GetAddressBookByPublicID(ctx, d, book.PublicID)
+	if got.Color() != 9 {
+		t.Errorf("updated colour = %d, want 9", got.Color())
+	}
+
+	if _, err := models.CreateAddressBook(ctx, d, owner.ID, "Bad", "", models.BookColorCount); err == nil {
+		t.Error("expected invalid colour to be rejected")
+	}
+}
+
+func TestBookColorIndicesCoverPaletteInOrder(t *testing.T) {
+	got := models.BookColorIndices()
+	if len(got) != models.BookColorCount {
+		t.Fatalf("palette length = %d, want %d", len(got), models.BookColorCount)
+	}
+	seen := make(map[int]bool, len(got))
+	for _, color := range got {
+		if color < 0 || color >= models.BookColorCount {
+			t.Errorf("palette value %d out of range", color)
+		}
+		if seen[color] {
+			t.Errorf("palette value %d duplicated", color)
+		}
+		seen[color] = true
+	}
+}

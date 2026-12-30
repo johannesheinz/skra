@@ -163,7 +163,7 @@ Shape:
   The mapping is part of the staged upload so the commit re-applies it.
 - **Encoding:** handle UTF-8 + BOM, and Latin-1; detect the delimiter (comma/semicolon/tab).
 - **Injection safety:** values are read as literal text; the export sanitizer (leading `= + - @`) already protects round-trips.
-- **De-duplication:** reuse the existing UID/email matching and the skip / import-as-new actions.
+- **De-duplication:** reuse the existing configurable key spec (UID / email / phone / name + birthday) and the skip / import-as-new / update-existing actions.
 
 Effort/risk: medium — the parser and header maps plus a mapping UI; no schema change (the staging table and commit path already exist).
 
@@ -231,3 +231,129 @@ When implemented, move the operator-facing documentation back to where it was dr
   - Honor `X-Forwarded-Proto` / `-Host` / `-For` **only** from `SKRA_TRUSTED_PROXIES`.
 
 Effort/risk: low–medium — config parsing plus a small trusted-peer middleware; pairs naturally with the login rate-limiting item.
+
+---
+
+## 8. Editing relations (two-way, no new table)
+
+Relations already live in the canonical card as standard `RELATED;TYPE=…;VALUE=text:Name` plus the private `X-SKRA-RELATED;TYPE=…:<target-uid>` companion.
+The detail view resolves the UID inside the same book and renders a link; the edit form does not manage relations yet.
+This keeps the whole feature in `vcard_raw` — no join table — which is enough at this scale (a backlink query means parsing cards, not an index).
+
+### What exists today, and what does not
+
+Implemented: vCard import writes both properties (text for portability, UID for linking); the contact detail page parses them, resolves the UID within the same book, and links the matched contact; free-standing names render as text; an edit preserves both properties because `RELATED` and `X-SKRA-RELATED` are not owned by `EncodeMerged` yet.
+Imported relations are therefore one-way and read-only — the source file is trusted as-is.
+
+Not implemented: the Relations fieldset, the contact picker, custom type labels, inverse/symmetric propagation, removal of the back-relation, and cleanup on contact delete/merge/UID change.
+`Details.Relation` currently carries `Type`, `Name`, `UID`, and a presentation-only `URL`; it has no `Label`.
+
+### Representation
+
+- Standard property: `RELATED;TYPE=spouse|child|parent|sibling|friend|…;VALUE=text:Name`.
+- Link companion: `X-SKRA-RELATED;TYPE=<same type>:<target-uid>`, paired with the standard property by **type and order**.
+- Custom type: keep the standard property portable with `TYPE=contact`, the user's label in `X-SKRA-LABEL=<label>`, and optionally `X-SKRA-REVERSE-LABEL=<label>` when the reverse side should use a different name (e.g. “godparent” ↔ “godchild”).
+  Other clients still see a valid `contact` relation and the person's name; only Skrá shows the custom label.
+- Model: `Details.Relation{Type, Label, Name, UID}`; `URL` stays presentation-only and is never serialized.
+- Registry: `RelationType{Key, Label, Inverse, Symmetric}`. Labels are localized in the UI; the raw type token stays stable in the card.
+- Source of truth is `vcard_raw`; no table, no foreign keys. Resolving a relation means parsing the target card; a backlink view would have to scan the book (acceptable now, an index can be derived later without becoming canonical).
+
+### Types
+
+- Symmetric: `spouse`, `partner`, `sibling`, `friend`, `colleague`, `neighbor`, `kin`.
+- Directional: `parent` ↔ `child`, `guardian` ↔ `ward`.
+- **Other…**: free-text label (trimmed, length-capped) with an optional reverse label. Without a reverse label the relation is one-way; with one, the two-way edit uses it.
+- Self-relations are rejected. Multiple relations of the same type are allowed (several children); duplicate `(type, UID)` (or `(type, normalized text name)` for free-text targets) are collapsed.
+- Existing cards may contain type tokens outside the registry; display them with the raw token rather than dropping them.
+
+### Form
+
+- A Relations fieldset with repeatable rows, the same add/remove pattern as emails and phones.
+- Each row: type select (registry + Other…), target mode **contact** / **free text**, and either:
+  - a contact picker scoped to the current book — search by name/email, exclude the contact itself, show the resolved name, store the UID; or
+  - a free-text name for people who are not contacts (one-way).
+- When **Other…** is selected, show the label input and an optional reverse-label input.
+- Empty state explains that relations can link to another contact or to a name only.
+- Server-side validation with field-level messages; the form re-renders with the submitted rows on error.
+- Keyboard and screen-reader friendly: each row has labelled controls, the remove button has an accessible name, and the picker exposes the selected contact.
+- The picker should reuse the existing contact search/fragment rather than a second directory implementation.
+
+### Save semantics (one transaction)
+
+1. Load the current relations from this card and the desired set from the form; diff into added / removed / changed.
+2. For an added relation with a target UID in the same book, write the forward relation on this card and the inverse/symmetric relation on the target card (A gets `child` of B, B gets `parent` of A; spouse/sibling/friend mirror themselves).
+3. For a removed relation, remove it here and remove the matching back-relation on the target (only when it points back to this contact).
+4. A changed relation removes the old pair and writes the new pair.
+5. Free-text targets are one-way. Custom labels without a reverse label are one-way.
+6. Re-read the target card inside the transaction before rewriting it, so unrelated concurrent edits are not lost; bump both ETags.
+7. If the target card is not visible or not writable, reject the save with a clear validation message rather than silently writing one side.
+
+When editing ships, `RELATED` and `X-SKRA-RELATED` must become owned fields in `EncodeMerged`; otherwise removing a relation from the form would leave the old property in the card.
+Unknown `X-` properties must still survive.
+
+### Permissions and books
+
+- Require write access on this card and the target card. A picker only offers contacts in the same book.
+- Cross-book targets fall back to a free-text relation until contacts can belong to multiple books.
+- Do not leak a target the viewer cannot see: an unresolvable UID displays the stored text name, without a link.
+- A public share shows names only; link resolution is for authenticated viewers.
+
+### Import, export, merge and deletion
+
+- Import keeps relations exactly as the file has them, one-way. If a file contains both directions they are already two rows; do not synthesize a second inverse on import.
+  A post-import “link relations” maintenance action could add missing inverses where both people exist, but that should be explicit (it rewrites other cards).
+- Export uses the canonical raw card, so `RELATED` + the private UID/label properties leave as stored. Third-party clients may edit one side only; a repair action can reconcile.
+- A UID re-mint during import changes the card's UID; existing `X-SKRA-RELATED` references elsewhere still point at the old UID and become text-only. A future import could rewrite those references in the same batch or report them.
+- Merging duplicate contacts must remap relations: the survivor absorbs the loser's relations, references to the loser are rewritten to the survivor, names are refreshed, and duplicates collapsed — on both sides.
+- Deleting a contact rewrites relations that point at it to text-only (drop the UID) rather than leaving dangling links. This touches other cards in the same book and must be transactional.
+
+### Display and behavior
+
+- Group by type in a stable order, show the localized type label (or custom label), then the target: a link when the UID resolves, otherwise the stored name.
+- Names resolve live for linked targets; the text snapshot inside `RELATED` can become stale after a rename and is refreshed on the next save.
+- Free-text relations are visually distinct but not color-coded.
+- Public shares show plain names; no relation link resolution.
+- No relation search/filter in this iteration; a backlink list would need card scanning or a derived index.
+
+### Open questions
+
+- Should custom types without a reverse label be symmetric by default, or explicitly one-way? The proposal is one-way unless a reverse label is given.
+- Should import automatically add missing inverses, or remain byte-faithful to the file and offer a separate reconcile action?
+- When a target is not writable, should the UI allow a one-way save with a warning, or reject it? The proposal rejects to avoid half-links.
+- How to present multiple relations of the same type with the same free-text name (dedupe silently or keep both)? Proposal: dedupe by normalized text.
+- Whether a relation should carry a free-text note of its own; not in this iteration.
+
+### Tests
+
+- Registry inverse/symmetric mapping and unknown types.
+- Parse/encode round-trip for standard text, UID companion, and custom labels; unknown `X-` preservation.
+- Two-way add/remove in a transaction; failure on target permission rolls both sides back.
+- Self-relation and duplicate rejection; multiple children allowed.
+- Free-text one-way; custom reverse label.
+- Delete rewrites references to text-only; merge remaps UIDs; UID re-mint leaves no false links.
+- UI form rendering, picker scoping, error re-render, and public-share text-only display.
+
+Effort/risk: medium — a small type registry, a picker, and a careful two-card transaction; no schema change and no new table.
+
+---
+
+## 9. De-duplication refinements
+
+The import preview matches on any selected key (**OR**), checked strongest first: exact UID, email (always Gmail-folded), digits-only phone, and name + birthday month/day (year ignored).
+Duplicates follow one global action (skip / import as new / update existing), with a per-row **Exclude** checkbox that keeps a single row as a new contact.
+These are deliberate, working defaults; the following refinements are optional.
+
+Shape:
+
+- **Country-aware phone matching.** Today formatting and whitespace are ignored, but `0721 123` and `+49 721 123` still differ.
+  Normalise phone numbers to E.164 before keying them.
+  That needs a default region, because a national number cannot be resolved without one: add `SKRA_DEFAULT_REGION` (env-only, no silent fallback, consistent with the config policy), or derive it from the contact's address country / a book-level region.
+  Keep the raw value for display; normalise only the comparison key.
+- **Match-all mode.** Add a “all selected keys must match” option next to the current OR behaviour.
+  Define it as: every selected key must match the *same* candidate (rather than each key matching some candidate), so a weak name + birthday key can be combined with a strong email/phone key to cut false positives.
+  Persist the mode with the rest of the dedupe spec in the preview/commit request and document it in the info panel.
+- **Per-row actions.** Replace the global action + Exclude pair with a per-duplicate action selector (skip / create new / update existing), keeping a bulk default for the rest.
+  Records matching an earlier row **in the same file** still cannot “update existing” — there is no stored contact yet — so they remain skip/create only; the UI should say so.
+  The commit already identifies rows by their stable parsed index, so the request can carry `action:<index>` values alongside the dedupe spec.
+
+Effort/risk: low for per-row actions and match-all (request parsing + preview controls); medium for phone normalisation, because it introduces a region setting and must not silently guess. All are additive and keep the one-table, `vcard_raw`-backed model.

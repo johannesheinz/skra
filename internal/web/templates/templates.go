@@ -37,6 +37,23 @@ func initial(s string) string {
 	return "?"
 }
 
+// genderSymbol maps a vCard GENDER value to a compact symbol for the detail view.
+func genderSymbol(s string) string {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "F":
+		return "♀"
+	case "M":
+		return "♂"
+	case "O":
+		return "⚧"
+	case "N":
+		return "∅"
+	case "U":
+		return "?"
+	}
+	return ""
+}
+
 // localeFuncs builds the FuncMap for one locale: the locale-independent helpers plus the translator/formatter bound to that locale.
 func localeFuncs(tr *i18n.Translator) template.FuncMap {
 	return template.FuncMap{
@@ -52,6 +69,9 @@ func localeFuncs(tr *i18n.Translator) template.FuncMap {
 		"isodate":          tr.ISODate,
 		"birthday":         tr.BirthdayLabel,
 		"typelabel":        tr.TypeLabel,
+		"genderlabel":      tr.GenderLabel,
+		"gendersymbol":     genderSymbol,
+		"relationlabel":    tr.RelationLabel,
 		"postalBeforeCity": tr.PostalBeforeCity,
 	}
 }
@@ -61,7 +81,6 @@ var pageFiles = []string{
 	"login.html",
 	"home.html",
 	"books_list.html",
-	"books_import.html",
 	"book_form.html",
 	"book_show.html",
 	"contact_form.html",

@@ -6,10 +6,12 @@
   <h2>{{t "account.profile"}}</h2>
   {{if .ProfileError}}<p role="alert">{{.ProfileError}}</p>{{end}}
   {{if .ProfileNotice}}<p class="notice">{{.ProfileNotice}}</p>{{end}}
-  <form class="stack" method="post" action="/account/profile">
+  <form class="stack account-form" method="post" action="/account/profile">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    <label>{{t "account.username"}} <input type="text" value="{{.User.Username}}" disabled></label>
-    <label>{{t "account.email"}} <input type="email" name="email" value="{{.Email}}" required></label>
+    <div class="form-row">
+      <label>{{t "account.username"}} <input type="text" value="{{.User.Username}}" disabled></label>
+      <label>{{t "account.email"}} <input type="email" name="email" value="{{.Email}}" required></label>
+    </div>
     <button class="btn" type="submit">{{icon "check"}} {{t "account.save_profile"}}</button>
   </form>
 </section>
@@ -32,21 +34,23 @@
   <h2>{{t "account.appearance"}}</h2>
   {{if .AppearanceError}}<p role="alert">{{.AppearanceError}}</p>{{end}}
   {{if .AppearanceNotice}}<p class="notice">{{.AppearanceNotice}}</p>{{end}}
-  <form class="stack" method="post" action="/account/appearance" data-theme-form>
+  <form class="stack account-form" method="post" action="/account/appearance" data-theme-form>
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    <label>{{t "account.mode"}}
-      <select name="mode">
-        <option value="" {{if eq .Theme.Mode ""}}selected{{end}}>{{t "account.mode_system"}}</option>
-        <option value="light" {{if eq .Theme.Mode "light"}}selected{{end}}>{{t "account.mode_light"}}</option>
-        <option value="dark" {{if eq .Theme.Mode "dark"}}selected{{end}}>{{t "account.mode_dark"}}</option>
-      </select>
-    </label>
-    <label>{{t "account.flavor"}}
-      <select name="flavor">
-        <option value="" {{if eq .Theme.Flavor ""}}selected{{end}}>{{t "account.flavor_default"}}</option>
-        <option value="solarized" {{if eq .Theme.Flavor "solarized"}}selected{{end}}>Solarized</option>
-      </select>
-    </label>
+    <div class="form-row">
+      <label>{{t "account.mode"}}
+        <select name="mode">
+          <option value="" {{if eq .Theme.Mode ""}}selected{{end}}>{{t "account.mode_system"}}</option>
+          <option value="light" {{if eq .Theme.Mode "light"}}selected{{end}}>{{t "account.mode_light"}}</option>
+          <option value="dark" {{if eq .Theme.Mode "dark"}}selected{{end}}>{{t "account.mode_dark"}}</option>
+        </select>
+      </label>
+      <label>{{t "account.flavor"}}
+        <select name="flavor">
+          <option value="" {{if eq .Theme.Flavor ""}}selected{{end}}>{{t "account.flavor_default"}}</option>
+          <option value="solarized" {{if eq .Theme.Flavor "solarized"}}selected{{end}}>Solarized</option>
+        </select>
+      </label>
+    </div>
     <fieldset>
       <legend>{{t "account.accent"}}</legend>
       <div class="swatches">
@@ -65,7 +69,7 @@
 
 <section class="card stack">
   <h2>{{t "account.accessibility"}}</h2>
-  <form class="stack" method="post" action="/account/a11y" data-autosubmit>
+  <form class="stack account-form" method="post" action="/account/a11y" data-autosubmit>
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <label class="checkbox"><input type="checkbox" name="high_contrast" value="1" data-autosubmit-control{{if .HighContrast}} checked{{end}}> {{t "account.high_contrast"}}</label>
     <p class="muted">{{t "account.high_contrast_hint"}}</p>

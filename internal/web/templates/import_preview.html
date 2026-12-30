@@ -1,28 +1,28 @@
 {{define "title"}}{{t "import.preview"}} · Skrá{{end}}
 {{define "content"}}
 <h1>{{tf "import.preview_title" .Book.Name}}</h1>
-<p>{{tn "import.parsed" .Total}}: <strong>{{tf "import.new_count" .New}}</strong>, <strong>{{tn "import.dup_count" .Duplicate}}</strong>{{if .Malformed}}, {{tf "import.malformed_count" .Malformed}}{{end}}.</p>
 
-<div class="table-wrap"><table>
-  <thead><tr><th>{{t "import.col_name"}}</th><th>{{t "import.col_email"}}</th><th>{{t "import.col_status"}}</th></tr></thead>
-  <tbody>
-  {{range .Rows}}
-  <tr><td>{{.Name}}</td><td>{{.Email}}</td><td>{{t (printf "status.%s" .Status)}}</td></tr>
-  {{end}}
-  </tbody>
-</table></div>
-
-<form class="stack" method="post" action="{{.CommitURL}}">
-  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <input type="hidden" name="token" value="{{.Token}}">
+<form class="import-match" method="get" action="{{.PreviewURL}}"
+      hx-get="{{.PreviewURL}}" hx-target="#import-preview" hx-swap="innerHTML"
+      hx-trigger="change" hx-push-url="true">
   <fieldset>
-    <legend>{{t "import.duplicates_legend"}}</legend>
-    <label><input type="radio" name="action" value="skip" checked> {{t "import.skip_dupes"}}</label>
-    <label><input type="radio" name="action" value="create_new"> {{t "import.create_new"}}</label>
+    <legend>{{t "import.match_on"}}</legend>
+    <div class="import-keys">
+      <label class="checkbox"><input type="checkbox" name="key" value="uid"{{if .Spec.ByUID}} checked{{end}}> {{t "import.key_uid"}}</label>
+      <label class="checkbox"><input type="checkbox" name="key" value="email"{{if .Spec.ByEmail}} checked{{end}}> {{t "import.key_email"}}</label>
+      <label class="checkbox"><input type="checkbox" name="key" value="phone"{{if .Spec.ByPhone}} checked{{end}}> {{t "import.key_phone"}}</label>
+      <label class="checkbox"><input type="checkbox" name="key" value="name_birthday"{{if .Spec.ByNameBirthday}} checked{{end}}> {{t "import.key_name_birthday"}}</label>
+    </div>
+    <details class="info-pop">
+      <summary class="info-tip" aria-label="{{t "import.match_hint"}}">{{icon "info"}} <span>{{t "import.info"}}</span></summary>
+      <p class="info-text">{{t "import.match_hint"}}</p>
+    </details>
+    <input type="hidden" name="criteria" value="1">
   </fieldset>
-  <div class="actions">
-    <button class="btn" type="submit">{{t "import.do_import"}}</button>
-    <a class="btn btn-secondary" href="{{.CancelURL}}">{{t "common.cancel"}}</a>
-  </div>
+  <button class="btn btn-secondary" type="submit" data-js-hide>{{t "import.apply_criteria"}}</button>
 </form>
+
+<div id="import-preview">
+  {{template "import_preview_body" .}}
+</div>
 {{end}}

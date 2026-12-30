@@ -48,6 +48,9 @@
   <dt>{{t "contact.link"}}</dt><dd><a href="{{.}}" rel="noopener noreferrer">{{.}}</a></dd>
   {{end}}
   {{with .Birthday}}<dt>{{t "contact.birthday"}}</dt><dd>{{birthday .}}</dd>{{end}}
+  {{with .Gender}}<dt>{{t "contact.gender"}}</dt><dd><span class="gender-icon" role="img" aria-label="{{genderlabel .}}" title="{{genderlabel .}}">{{gendersymbol .}}</span></dd>{{end}}
+  {{with .Categories}}<dt>{{t "contact.categories"}}</dt><dd><ul class="tags">{{range .}}<li class="tag">{{.}}</li>{{end}}</ul></dd>{{end}}
+  {{range .Relations}}<dt>{{relationlabel .Type}}</dt><dd>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</dd>{{end}}
   {{with .Note}}<dt>{{t "contact.note"}}</dt><dd>{{.}}</dd>{{end}}
 </dl>
 {{end}}

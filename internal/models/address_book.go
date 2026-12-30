@@ -21,6 +21,9 @@ type AddressBook struct {
 	Name        string
 	Description string
 	OwnerID     int64
+	// ColorIndex is the chosen palette bucket, or -1 for the legacy
+	// derive-from-id behaviour.
+	ColorIndex int
 }
 
 // BookColorCount is the size of the book-colour palette; it must match the number
@@ -30,7 +33,24 @@ type AddressBook struct {
 const BookColorCount = 12
 
 // Color returns the book's colour-palette bucket for the per-book visual cue.
-func (b AddressBook) Color() int { return int(b.ID % BookColorCount) }
+// An explicitly chosen colour wins; otherwise the sequential id keeps old books
+// stable and gives new ones distinct colours.
+func (b AddressBook) Color() int {
+	if b.ColorIndex >= 0 && b.ColorIndex < BookColorCount {
+		return b.ColorIndex
+	}
+	return int(b.ID % BookColorCount)
+}
+
+// bookColorOrder is the palette sorted by hue (red → orange → gold → lime →
+// green → cyan → blue → purple → magenta → pink), with the two neutral tones
+// last. The values are the .book-color-N buckets from the stylesheet.
+var bookColorOrder = []int{3, 1, 5, 9, 2, 6, 0, 4, 10, 7, 8, 11}
+
+// BookColorIndices returns the palette values for the colour picker, in display order.
+func BookColorIndices() []int {
+	return append([]int(nil), bookColorOrder...)
+}
 
 // AddressBookListItem is an address book plus its contact count, for listings.
 // Manage reports whether the viewing user may manage the book (admin, owner, or
@@ -46,10 +66,17 @@ type AddressBookListItem struct {
 
 // CreateAddressBook creates a book and grants its owner a manager membership in one transaction, so the owner can immediately manage it via the normal RBAC path.
 // The name must be non-empty.
-func CreateAddressBook(ctx context.Context, d *db.DB, ownerID int64, name, description string) (AddressBook, error) {
+func CreateAddressBook(ctx context.Context, d *db.DB, ownerID int64, name, description string, color ...int) (AddressBook, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return AddressBook{}, fmt.Errorf("models: address book name must not be empty")
+	}
+	colorIndex := -1
+	if len(color) > 0 {
+		if color[0] < 0 || color[0] >= BookColorCount {
+			return AddressBook{}, fmt.Errorf("models: invalid address book colour %d", color[0])
+		}
+		colorIndex = color[0]
 	}
 	publicID, err := ids.NewPublicID()
 	if err != nil {
@@ -59,8 +86,8 @@ func CreateAddressBook(ctx context.Context, d *db.DB, ownerID int64, name, descr
 	var id int64
 	err = d.Write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO address_books (public_id, name, description, owner_id) VALUES (?, ?, ?, ?)`,
-			publicID, name, nullString(description), ownerID)
+			`INSERT INTO address_books (public_id, name, description, owner_id, color) VALUES (?, ?, ?, ?, ?)`,
+			publicID, name, nullString(description), ownerID, colorIndex)
 		if err != nil {
 			return fmt.Errorf("insert address book: %w", err)
 		}
@@ -80,7 +107,7 @@ func CreateAddressBook(ctx context.Context, d *db.DB, ownerID int64, name, descr
 		return AddressBook{}, fmt.Errorf("models: create address book: %w", err)
 	}
 
-	return AddressBook{ID: id, PublicID: publicID, Name: name, Description: description, OwnerID: ownerID}, nil
+	return AddressBook{ID: id, PublicID: publicID, Name: name, Description: description, OwnerID: ownerID, ColorIndex: colorIndex}, nil
 }
 
 // GetAddressBookByPublicID resolves a book by its public id.
@@ -88,8 +115,8 @@ func GetAddressBookByPublicID(ctx context.Context, d *db.DB, publicID string) (A
 	var b AddressBook
 	var description sql.NullString
 	err := d.QueryRowContext(ctx,
-		`SELECT id, public_id, name, description, owner_id FROM address_books WHERE public_id = ?`,
-		publicID).Scan(&b.ID, &b.PublicID, &b.Name, &description, &b.OwnerID)
+		`SELECT id, public_id, name, description, owner_id, color FROM address_books WHERE public_id = ?`,
+		publicID).Scan(&b.ID, &b.PublicID, &b.Name, &description, &b.OwnerID, &b.ColorIndex)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AddressBook{}, ErrAddressBookNotFound
 	}
@@ -105,8 +132,8 @@ func GetAddressBookByID(ctx context.Context, d *db.DB, id int64) (AddressBook, e
 	var b AddressBook
 	var description sql.NullString
 	err := d.QueryRowContext(ctx,
-		`SELECT id, public_id, name, description, owner_id FROM address_books WHERE id = ?`,
-		id).Scan(&b.ID, &b.PublicID, &b.Name, &description, &b.OwnerID)
+		`SELECT id, public_id, name, description, owner_id, color FROM address_books WHERE id = ?`,
+		id).Scan(&b.ID, &b.PublicID, &b.Name, &description, &b.OwnerID, &b.ColorIndex)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AddressBook{}, ErrAddressBookNotFound
 	}
@@ -117,11 +144,24 @@ func GetAddressBookByID(ctx context.Context, d *db.DB, id int64) (AddressBook, e
 	return b, nil
 }
 
-// UpdateAddressBook updates a book's name and description and bumps updated_at.
-func UpdateAddressBook(ctx context.Context, d *db.DB, id int64, name, description string) error {
+// UpdateAddressBook updates a book's name and description, and its colour when
+// one is supplied, then bumps updated_at.
+func UpdateAddressBook(ctx context.Context, d *db.DB, id int64, name, description string, color ...int) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return fmt.Errorf("models: address book name must not be empty")
+	}
+	if len(color) > 0 {
+		if color[0] < 0 || color[0] >= BookColorCount {
+			return fmt.Errorf("models: invalid address book colour %d", color[0])
+		}
+		_, err := d.ExecWrite(ctx,
+			`UPDATE address_books SET name = ?, description = ?, color = ?, updated_at = datetime('now') WHERE id = ?`,
+			name, nullString(description), color[0], id)
+		if err != nil {
+			return fmt.Errorf("models: update address book: %w", err)
+		}
+		return nil
 	}
 	_, err := d.ExecWrite(ctx,
 		`UPDATE address_books SET name = ?, description = ?, updated_at = datetime('now') WHERE id = ?`,
@@ -164,11 +204,11 @@ func ListAddressBooks(ctx context.Context, d *db.DB, user User) ([]AddressBookLi
 	levelExpr := `(SELECT access_level FROM address_book_members m4 WHERE m4.address_book_id = ab.id AND m4.user_id = ?)`
 	if user.Role == RoleAdmin {
 		rows, err = d.QueryContext(ctx,
-			`SELECT ab.id, ab.public_id, ab.name, ab.description, ab.owner_id, `+countExpr+`, `+levelExpr+`
+			`SELECT ab.id, ab.public_id, ab.name, ab.description, ab.owner_id, ab.color, `+countExpr+`, `+levelExpr+`
 			 FROM address_books ab ORDER BY ab.name COLLATE NOCASE`, user.ID)
 	} else {
 		rows, err = d.QueryContext(ctx,
-			`SELECT ab.id, ab.public_id, ab.name, ab.description, ab.owner_id, `+countExpr+`, `+levelExpr+`
+			`SELECT ab.id, ab.public_id, ab.name, ab.description, ab.owner_id, ab.color, `+countExpr+`, `+levelExpr+`
 			 FROM address_books ab
 			 WHERE ab.owner_id = ?
 			    OR EXISTS (SELECT 1 FROM address_book_members m WHERE m.address_book_id = ab.id AND m.user_id = ?)
@@ -183,7 +223,7 @@ func ListAddressBooks(ctx context.Context, d *db.DB, user User) ([]AddressBookLi
 	for rows.Next() {
 		var it AddressBookListItem
 		var description, myLevel sql.NullString
-		if err := rows.Scan(&it.ID, &it.PublicID, &it.Name, &description, &it.OwnerID, &it.ContactCount, &myLevel); err != nil {
+		if err := rows.Scan(&it.ID, &it.PublicID, &it.Name, &description, &it.OwnerID, &it.ColorIndex, &it.ContactCount, &myLevel); err != nil {
 			return nil, fmt.Errorf("models: scan address book: %w", err)
 		}
 		it.Description = description.String

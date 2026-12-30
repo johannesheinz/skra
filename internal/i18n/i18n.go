@@ -260,6 +260,32 @@ func (t *Translator) TypeLabel(s string) string {
 	return s
 }
 
+// GenderLabel translates a vCard GENDER value (M, F, O, N, U), falling back to the raw value.
+func (t *Translator) GenderLabel(s string) string {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "F":
+		return t.T("gender.female")
+	case "M":
+		return t.T("gender.male")
+	case "O":
+		return t.T("gender.other")
+	case "N":
+		return t.T("gender.not_applicable")
+	case "U":
+		return t.T("gender.unknown")
+	}
+	return s
+}
+
+// RelationLabel translates a known RELATED type, falling back to the raw value.
+func (t *Translator) RelationLabel(s string) string {
+	key := "relation." + strings.ToLower(strings.TrimSpace(s))
+	if e, ok := t.lookup(key); ok && e.single != "" {
+		return e.single
+	}
+	return s
+}
+
 // pluralCategory maps a count to its CLDR plural category for the language.
 func pluralCategory(tag language.Tag, n int) string {
 	switch plural.Cardinal.MatchPlural(tag, n, 0, 0, 0, 0) {

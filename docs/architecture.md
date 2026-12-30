@@ -37,9 +37,9 @@ It has since grown beyond the original scope; this is the sequence, not a live s
 4. **Presentation & export** — a permission-gated contact directory; vCard export (whole book or single contact, with embedded photos) and CSV export with formula-injection sanitization.
 5. **Public sharing** — share links for a book or contact in three modes, manager-only to create, with an HMAC-signed gate and failure throttling for the short-link mode; public `/s/{token}` serving that reuses the directory presentation.
 6. **User management** — admin account management, per-book membership management for managers, and self-service password change.
-7. **Import** — vCard (.vcf) import with per-card error isolation, a dry-run preview, and a transactional commit with UID/email de-duplication; plus an admin one-step "create a new book and import into it".
+7. **Import** — one vCard (.vcf) flow: choose an existing writable book or create a new one, upload, dry-run preview with configurable de-duplication, then a transactional commit; per-card failures are isolated and a per-row exclude overrides the duplicate action.
 8. **Backups & ops** — `skra backup` writing a consistent `VACUUM INTO` snapshot; an automatic startup snapshot before applying pending migrations; a `/readyz` DB-readiness endpoint.
-9. **Beyond the baseline** — multi-value contact fields that round-trip through `vcard_raw`; per-user theming (light/dark/system); a fully localized interface with locale-aware formatting;
+9. **Beyond the baseline** — multi-value contact fields that round-trip through `vcard_raw`; category tags and gender; related-contact links; selectable address-book colours; per-user theming (light/dark/system); a fully localized interface with locale-aware formatting;
    an accessibility pass with an automatic and opt-in high-contrast mode and a CI invariant test; responsive and print stylesheets; an upcoming-birthdays dashboard; and a security/hardening pass.
 
 ---
@@ -214,10 +214,17 @@ CREATE TABLE sessions (
 CREATE INDEX idx_sessions_user ON sessions(user_id);
 ```
 
+Later additive migrations used by the current import and UI:
+
+- `import_uploads.created_book` (`0006`) — marks a book created for a staged import so cancel/stale cleanup can remove it while empty.
+- `contact_categories` (`0007`) — denormalized category rows (`contact_id`, `category`) for filtering and the distinct tag list without parsing every card.
+- `address_books.color` (`0008`) — the chosen palette index (`-1` keeps the legacy id-derived colour).
+
 ### Contact storage model (hybrid)
 
 Each contact keeps **structured columns** (name, org, primary email/phone) for fast listing and search, **and** a canonical **`vcard_raw`** blob holding the full record (multiple emails/phones/addresses, vendor `X-` fields, etc.).
-Edits update the structured columns and regenerate `vcard_raw` + `etag`.
+Edits merge the modeled fields into the existing `vcard_raw` (`EncodeMerged`) and update the structured columns + `etag`, so properties Skrá does not model (`CATEGORIES`, `RELATED`, `X-…`) survive an edit.
+Category rows in `contact_categories` are kept in sync on create, edit, and import.
 `uid`, `etag`, and `updated_at` exist from day one specifically so CardDAV can be added later without a migration.
 
 ---
@@ -304,23 +311,49 @@ Configure the proxy to omit path/query logging for share routes (`/s/*`), keep s
 
 ### Formats
 
-- **vCard (.vcf)** — versions 2.1 / 3.0 / 4.0; files may contain many concatenated cards.
-- **CSV** — Google Contacts, Outlook, and generic each use different headers.
-- **LDIF** — optional.
+- **vCard (.vcf)** — current: versions 2.1 / 3.0 / 4.0; files may contain many concatenated cards.
+- **CSV and LDIF** — planned, not implemented yet.
 
 ### Pipeline
 
-A parser per format yields a **normalized contact struct**; one unified writer maps that struct to `vcard_raw` + structured columns.
-Adding a format later means writing one parser, not touching the write path.
+There is one entry point, `/import`:
 
-- **vCard:** parse all versions (e.g. `emersion/go-vcard`); normalize to a canonical version but preserve `vcard_raw` for fidelity.
-- **CSV:** detect known schemas by header signature; for unknown CSVs, present a column-mapping step.
-  Escape leading `= + - @` on both import and export (CSV injection).
-- **Encoding:** handle UTF-8 + BOM, Latin-1, quoted-printable (vCard 2.1).
-- **De-duplication/merge:** match on email/phone/source UID; offer skip / overwrite / merge / create-new; preserve source `UID` when present, else generate one.
-- **Robustness:** isolate per-record failures (one bad card never aborts the batch); run a **dry-run** showing new/duplicate/error counts, then commit in a transaction.
-- Import targets a chosen address book and requires a `manager` grant on it.
-- Embedded photos are extracted and pushed through the image pipeline (§9).
+1. choose an existing book the user may manage, or name a new book;
+2. upload the file; it is staged and the browser is redirected to a dry-run preview (`GET /import/{token}`);
+3. adjust the duplicate spec, then commit or cancel; the commit is one transaction.
+
+A new book is created at upload time and removed again if the import is cancelled or the staged upload goes stale (one hour).
+Importing into an existing book requires write access (manager/owner; admins implicitly); creating a new book is open to any signed-in user, matching the normal “new address book” action.
+
+The vCard parser yields one normalized record per card; the writer maps it to `vcard_raw` plus the denormalized columns and `contact_categories` rows.
+Per-card failures are counted and never abort the batch. Embedded photos go through the image pipeline (§9).
+
+### De-duplication and merge
+
+The preview compares each incoming card with the book's stored contacts and with earlier cards in the same file.
+Keys are selectable and **OR**-ed, checked strongest first:
+
+- exact UID;
+- email, always lowercased and Gmail-folded (dots and `+tags` removed; `googlemail.com` = `gmail.com`);
+- phone, digits only (formatting and whitespace ignored);
+- name + birthday, case/diacritic-folded and year-insensitive (month/day only).
+
+Actions:
+
+- **skip** duplicate rows;
+- **import as new**, minting a fresh UID when it collides;
+- **update existing**, merging the incoming card into the stored one: union emails/phones/addresses/categories, fill blank scalars, keep the stored UID and photo (use the incoming photo only when none exists), and bump the ETag.
+  A UID re-mint re-encodes the original card so unmodeled properties survive.
+
+A per-row **Exclude** checkbox keeps that one row as a new contact while the remaining duplicates follow the chosen action.
+Matches with an earlier row in the same upload are identified as in-file matches; they have no stored contact to update.
+The preview shows both the matched key and the matched contact/row name.
+
+### Encoding and robustness
+
+- Handle UTF-8 + BOM, Latin-1, and quoted-printable (vCard 2.1).
+- Import targets a chosen address book; write access is enforced per book.
+- One bad card never aborts the batch; the commit is all-or-nothing.
 
 ---
 
@@ -392,8 +425,10 @@ Running Skrá on a plain Linux host — the config and reverse-proxy setup, the 
 
 - `skra serve` — run the HTTP server.
 - `skra backup --out <path>` — consistent `VACUUM INTO` snapshot.
-- `skra import <file>` — import vCard/CSV (with dry-run support).
-- First-run **admin bootstrap**: on an empty database, create the initial admin account.
+- `skra create-admin` — first-run admin bootstrap (reads `SKRA_DB_PATH` and the `SKRA_ADMIN_*` credentials; refuses when users already exist).
+- `skra version` — print the release version.
+
+Import is a web flow (`/import`), not a CLI command.
 
 ---
 
@@ -425,7 +460,7 @@ skra/
     ├── models/        # users, address books, contacts, photos, share links
     ├── auth/          # argon2id, sessions, login middleware, CSRF
     ├── rbac/          # can(user, book, action); role/grant middleware
-    ├── importing/     # per-format parsers + unified writer
+    ├── importing/     # vCard parser, de-duplication spec/analysis
     ├── images/        # ingest pipeline (orient, strip, downscale, re-encode), serving
     ├── sharing/       # token generation, modes, gate
     └── web/

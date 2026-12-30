@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -49,6 +50,9 @@ func (h *Handlers) BookNew(w http.ResponseWriter, r *http.Request) {
 		"HeadingKey": "book_form.new",
 		"FormAction": "/books",
 		"CancelURL":  ret,
+		"ShowColor":  true,
+		"BookColor":  0,
+		"BookColors": models.BookColorIndices(),
 	})
 }
 
@@ -60,8 +64,23 @@ func (h *Handlers) BookCreate(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFromContext(r.Context())
 	name := r.PostFormValue("name")
 	description := r.PostFormValue("description")
+	color, colorOK := parseBookColor(r)
+	if !colorOK {
+		h.render(w, r, http.StatusUnprocessableEntity, "book_form.html", map[string]any{
+			"HeadingKey":  "book_form.new",
+			"FormAction":  "/books",
+			"CancelURL":   safeReturnOr(r.PostFormValue("return"), "/books"),
+			"Name":        name,
+			"Description": description,
+			"Error":       h.tr(r).T("msg.invalid_color"),
+			"ShowColor":   true,
+			"BookColor":   0,
+			"BookColors":  models.BookColorIndices(),
+		})
+		return
+	}
 
-	book, err := models.CreateAddressBook(r.Context(), h.DB, user.ID, name, description)
+	book, err := models.CreateAddressBook(r.Context(), h.DB, user.ID, name, description, color)
 	if err != nil {
 		h.render(w, r, http.StatusUnprocessableEntity, "book_form.html", map[string]any{
 			"HeadingKey":  "book_form.new",
@@ -70,6 +89,9 @@ func (h *Handlers) BookCreate(w http.ResponseWriter, r *http.Request) {
 			"Name":        name,
 			"Description": description,
 			"Error":       h.tr(r).T("msg.name_required"),
+			"ShowColor":   true,
+			"BookColor":   color,
+			"BookColors":  models.BookColorIndices(),
 		})
 		return
 	}
@@ -106,16 +128,27 @@ func (h *Handlers) BookShow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	query := r.URL.Query().Get("q")
+	selectedCategories := r.URL.Query()["category"]
 	page := parsePage(r.URL.Query().Get("page"))
 	offset := (page - 1) * limit
 	if showAll {
 		page, offset = 1, 0
 	}
-	contacts, total, err := models.ListContacts(r.Context(), h.DB, book.ID, query, sort, desc, limit, offset)
+	contacts, total, err := models.ListContactsFiltered(r.Context(), h.DB, book.ID, query, sort, desc, selectedCategories, limit, offset)
 	if err != nil {
 		h.Logger.Error("list contacts failed", "err", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
+	}
+	availableCategories, err := models.ListCategories(r.Context(), h.DB, book.ID)
+	if err != nil {
+		h.Logger.Error("list categories failed", "err", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	selectedCategorySet := make(map[string]bool, len(selectedCategories))
+	for _, category := range selectedCategories {
+		selectedCategorySet[category] = true
 	}
 
 	cards := buildContactCards(contacts,
@@ -135,17 +168,22 @@ func (h *Handlers) BookShow(w http.ResponseWriter, r *http.Request) {
 		"ShowAll":      showAll,
 		"SortOptions":  models.AllowedSorts,
 		"PageSizes":    models.AllowedPageSizes,
-		// Where the list-prefs form returns to: this book with its current search, reset to page 1 (page offsets change when size/sort change).
-		"ListPrefsReturn": bookContactsURL(book.PublicID, query, 1),
+		// Where the list-prefs form returns to: this book with its current search and category filter, reset to page 1 (page offsets change when size/sort change).
+		"ListPrefsReturn":    bookContactsURL(book.PublicID, query, selectedCategories, 1),
+		"Categories":         availableCategories,
+		"SelectedCategories": selectedCategorySet,
+	}
+	if len(selectedCategories) > 0 {
+		data["ClearURL"] = bookContactsURL(book.PublicID, query, nil, 1)
 	}
 	if !showAll {
 		totalPages := (total + limit - 1) / limit
 		data["TotalPages"] = totalPages
 		if page > 1 {
-			data["PrevURL"] = bookContactsURL(book.PublicID, query, page-1)
+			data["PrevURL"] = bookContactsURL(book.PublicID, query, selectedCategories, page-1)
 		}
 		if page < totalPages {
-			data["NextURL"] = bookContactsURL(book.PublicID, query, page+1)
+			data["NextURL"] = bookContactsURL(book.PublicID, query, selectedCategories, page+1)
 		}
 	}
 	// Live search swaps just the results region; the search box lives outside it
@@ -184,6 +222,7 @@ func (h *Handlers) BookEdit(w http.ResponseWriter, r *http.Request) {
 		"Description": book.Description,
 		"ShowColor":   true,
 		"BookColor":   book.Color(),
+		"BookColors":  models.BookColorIndices(),
 	})
 }
 
@@ -199,8 +238,23 @@ func (h *Handlers) BookUpdate(w http.ResponseWriter, r *http.Request) {
 	name := r.PostFormValue("name")
 	description := r.PostFormValue("description")
 	ret := safeReturnOr(r.PostFormValue("return"), "/books/"+book.PublicID)
+	color, colorOK := parseBookColor(r)
+	if !colorOK {
+		h.render(w, r, http.StatusUnprocessableEntity, "book_form.html", map[string]any{
+			"HeadingKey":  "book_form.edit",
+			"FormAction":  "/books/" + book.PublicID + "/edit",
+			"CancelURL":   ret,
+			"Name":        name,
+			"Description": description,
+			"Error":       h.tr(r).T("msg.invalid_color"),
+			"ShowColor":   true,
+			"BookColor":   book.Color(),
+			"BookColors":  models.BookColorIndices(),
+		})
+		return
+	}
 
-	if err := models.UpdateAddressBook(r.Context(), h.DB, book.ID, name, description); err != nil {
+	if err := models.UpdateAddressBook(r.Context(), h.DB, book.ID, name, description, color); err != nil {
 		h.render(w, r, http.StatusUnprocessableEntity, "book_form.html", map[string]any{
 			"HeadingKey":  "book_form.edit",
 			"FormAction":  "/books/" + book.PublicID + "/edit",
@@ -208,6 +262,9 @@ func (h *Handlers) BookUpdate(w http.ResponseWriter, r *http.Request) {
 			"Name":        name,
 			"Description": description,
 			"Error":       h.tr(r).T("msg.name_required"),
+			"ShowColor":   true,
+			"BookColor":   color,
+			"BookColors":  models.BookColorIndices(),
 		})
 		return
 	}
@@ -229,6 +286,20 @@ func (h *Handlers) BookDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/books", http.StatusSeeOther)
+}
+
+// parseBookColor reads the palette index from the form; a missing value means
+// the first colour, an out-of-range value is rejected.
+func parseBookColor(r *http.Request) (int, bool) {
+	raw := strings.TrimSpace(r.PostFormValue("color"))
+	if raw == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 || n >= models.BookColorCount {
+		return 0, false
+	}
+	return n, true
 }
 
 // authorizeBook resolves the {publicID} book and enforces action.

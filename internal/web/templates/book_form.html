@@ -2,7 +2,7 @@
 {{define "content"}}
 <h1>{{t .HeadingKey}}</h1>
 {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
-<form class="stack" method="post" action="{{.FormAction}}">
+<form class="stack book-form" method="post" action="{{.FormAction}}">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   {{if .CancelURL}}<input type="hidden" name="return" value="{{.CancelURL}}">{{end}}
   <label>{{t "book_form.name"}}
@@ -12,10 +12,18 @@
     <textarea name="description" rows="3">{{.Description}}</textarea>
   </label>
   {{if .ShowColor}}
-  <div class="book-color-field">
-    <span class="eyebrow">{{t "book_form.color"}}</span>
-    <span class="book-swatch book-color-{{.BookColor}}" aria-hidden="true"></span>
-  </div>
+  <fieldset class="book-color-picker">
+    <legend>{{t "book_form.color"}}</legend>
+    <div class="book-color-row">
+      {{range .BookColors}}
+      <label class="book-color-option">
+        <input type="radio" name="color" value="{{.}}"{{if eq . $.BookColor}} checked{{end}}>
+        <span class="book-swatch book-color-{{.}}" aria-hidden="true"></span>
+        <span class="visually-hidden">{{t "book_form.color"}} {{.}}</span>
+      </label>
+      {{end}}
+    </div>
+  </fieldset>
   {{end}}
   <div>
     <button class="btn" type="submit">{{t "common.save"}}</button>

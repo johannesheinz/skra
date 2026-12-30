@@ -14,7 +14,7 @@ It is built for a single instance with many users — not multi-tenant SaaS — 
 
 - Multi-user contacts with a global admin/user role plus per–address-book grants (viewer/manager).
 - Rich contacts: multiple typed emails, phones, and postal addresses, links, organization, title, birthday, note, and a photo.
-- Import and export as vCard (`.vcf`), with CSV export as well; vCard import has a dry-run preview and duplicate detection.
+- Import and export as vCard (`.vcf`), with CSV export as well; vCard import has a unified dry-run preview with configurable duplicate matching, merge, and per-row exclusion.
 - Share a book or a single contact via links, including public and PIN-gated modes for people without an account.
 - Per-user customization: light/dark theming, locale (`en-US` / `de-DE` / `en-DK`) with locale-aware date, number, and address formatting, and list preferences.
 - Built with security and accessibility in mind: argon2id, CSRF, a self-only Content-Security-Policy, no personal data in URLs or logs; accessible names, keyboard focus management, and a high-contrast mode.
@@ -136,7 +136,7 @@ The binary files are refreshed by hand, but the recorded versions are watched au
 |---|---|---|
 | htmx | 4.0.2 | https://github.com/bigskysoftware/htmx |
 | Space Grotesk | 2.0.0 | https://github.com/floriankarsten/space-grotesk |
-| Lucide icons | 1.22.0 | https://github.com/lucide-icons/lucide (subset, inlined) |
+| Lucide icons | 1.97.0 | https://github.com/lucide-icons/lucide (subset, inlined) |
 
 Renovate also watches Go modules, the SHA-pinned GitHub Actions, and the Dockerfile builder image.
 It is not automatic — enable it once (see [`docs/github-setup.md`](docs/github-setup.md)).

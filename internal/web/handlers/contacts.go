@@ -130,6 +130,23 @@ func (h *Handlers) ContactShow(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
+	if len(details.Relations) > 0 {
+		uids := make([]string, 0, len(details.Relations))
+		for _, rel := range details.Relations {
+			uids = append(uids, rel.UID)
+		}
+		publicIDs, err := models.ContactPublicIDsByUID(r.Context(), h.DB, contact.AddressBookID, uids)
+		if err != nil {
+			// A failed link resolution must not hide the contact itself.
+			h.Logger.Error("resolve relation links failed", "err", err)
+		} else {
+			for i := range details.Relations {
+				if publicID := publicIDs[details.Relations[i].UID]; publicID != "" {
+					details.Relations[i].URL = "/contacts/" + publicID
+				}
+			}
+		}
+	}
 	h.render(w, r, http.StatusOK, "contact_show.html", map[string]any{
 		"Contact":   contact,
 		"Details":   details,
@@ -316,12 +333,24 @@ func contactInputFromForm(r *http.Request) models.ContactInput {
 		Org:        r.PostFormValue("org"),
 		Title:      r.PostFormValue("title"),
 		Birthday:   birthdayFromForm(r),
+		Gender:     r.PostFormValue("gender"),
 		Note:       r.PostFormValue("note"),
 		Emails:     typedFromForm(r.PostForm["email_type"], r.PostForm["email_value"]),
 		Phones:     typedFromForm(r.PostForm["phone_type"], r.PostForm["phone_value"]),
 		Addresses:  addressesFromForm(r),
 		URLs:       nonEmptyValues(r.PostForm["url_value"]),
+		Categories: splitCommaValues(r.PostFormValue("categories")),
 	}
+}
+
+func splitCommaValues(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 // birthdayFromForm builds the stored birthday from the form.
@@ -461,11 +490,17 @@ func parsePage(raw string) int {
 	return n
 }
 
-// bookContactsURL builds a book detail URL carrying the search query and page.
-func bookContactsURL(publicID, query string, page int) string {
+// bookContactsURL builds a book detail URL carrying the search query, category
+// filter and page.
+func bookContactsURL(publicID, query string, categories []string, page int) string {
 	v := url.Values{}
 	if query != "" {
 		v.Set("q", query)
+	}
+	for _, category := range categories {
+		if category = strings.TrimSpace(category); category != "" {
+			v.Add("category", category)
+		}
 	}
 	if page > 1 {
 		v.Set("page", strconv.Itoa(page))

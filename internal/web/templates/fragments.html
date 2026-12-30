@@ -92,9 +92,59 @@
 <fieldset class="field-row address-row">
   <select name="adr_type" aria-label="{{t "field.address_type"}}">{{template "type_options" .Type}}</select>
   <input name="adr_street" value="{{.Street}}" placeholder="{{t "field.street"}}" aria-label="{{t "field.street"}}">
+  {{if postalBeforeCity}}
+  <input name="adr_postal" value="{{.PostalCode}}" placeholder="{{t "field.postal"}}" aria-label="{{t "field.postal"}}">
+  <input name="adr_city" value="{{.City}}" placeholder="{{t "field.city"}}" aria-label="{{t "field.city"}}">
+  {{else}}
   <input name="adr_city" value="{{.City}}" placeholder="{{t "field.city"}}" aria-label="{{t "field.city"}}">
   <input name="adr_postal" value="{{.PostalCode}}" placeholder="{{t "field.postal"}}" aria-label="{{t "field.postal"}}">
+  {{end}}
   <input name="adr_country" value="{{.Country}}" placeholder="{{t "field.country"}}" aria-label="{{t "field.country"}}">
   {{template "row_remove"}}
 </fieldset>
+{{end}}
+
+{{define "import_preview_body"}}
+<p class="import-summary" data-new="{{.New}}" data-duplicate="{{.Duplicate}}" data-dup-singular="{{t "import.duplicate_one"}}" data-dup-plural="{{t "import.duplicate_many"}}">
+  <strong data-summary-new>{{.New}}</strong> {{t "import.of"}} <strong>{{.Total}}</strong> {{t "import.new_word"}}
+  <span class="summary-sep" aria-hidden="true">·</span>
+  <strong data-summary-duplicate>{{.Duplicate}}</strong> <span data-summary-dup-word>{{if eq .Duplicate 1}}{{t "import.duplicate_one"}}{{else}}{{t "import.duplicate_many"}}{{end}}</span>{{if .Malformed}}<span class="summary-sep" aria-hidden="true">·</span>{{tf "import.malformed_count" .Malformed}}{{end}}.
+</p>
+
+<form class="stack import-commit" method="post" action="{{.CommitURL}}">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="criteria" value="1">
+  {{if .Spec.ByUID}}<input type="hidden" name="key" value="uid">{{end}}
+  {{if .Spec.ByEmail}}<input type="hidden" name="key" value="email">{{end}}
+  {{if .Spec.ByPhone}}<input type="hidden" name="key" value="phone">{{end}}
+  {{if .Spec.ByNameBirthday}}<input type="hidden" name="key" value="name_birthday">{{end}}
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>{{t "import.col_name"}}</th><th>{{t "import.col_contact"}}</th><th>{{t "import.col_match"}}</th><th>{{t "import.col_exclude"}}</th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+    {{$match := .Match}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td class="import-contact">{{range .Emails}}{{if eq $match "email"}}<strong>{{.}}</strong>{{else}}{{.}}{{end}}<br>{{end}}{{range .Phones}}{{if eq $match "phone"}}<strong>{{.}}</strong>{{else}}{{.}}{{end}}<br>{{end}}{{with .BirthdayISO}}{{if eq $match "name_birthday"}}<strong>{{.}}</strong>{{else}}{{.}}{{end}}{{end}}</td>
+      <td>{{if .Match}}{{t (printf "import.match.%s" .Match)}}{{if .MatchedName}} · {{if .MatchedPublicID}}<a href="/contacts/{{.MatchedPublicID}}">{{.MatchedName}}</a>{{else}}{{.MatchedName}}{{end}}{{end}}{{if .Batch}} ({{t "import.in_file"}}){{end}}{{else}}{{t "status.new"}}{{end}}</td>
+      <td>{{if .Duplicate}}<input type="checkbox" name="exclude" value="{{.Index}}" aria-label="{{t "import.exclude_row"}}">{{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  <p class="muted">{{t "import.exclude_hint"}}</p>
+
+  <fieldset>
+    <legend>{{t "import.duplicates_legend"}}</legend>
+    <label class="checkbox"><input type="radio" name="action" value="skip" checked> {{t "import.skip_dupes"}}</label>
+    <label class="checkbox"><input type="radio" name="action" value="create_new"> {{t "import.create_new"}}</label>
+    <label class="checkbox"><input type="radio" name="action" value="update"> {{t "import.update_existing"}}</label>
+    <p class="muted">{{t "import.update_hint"}}</p>
+  </fieldset>
+  <div class="actions">
+    <button class="btn" type="submit">{{t "import.do_import"}}</button>
+    <button class="btn btn-secondary" type="submit" formaction="{{.CancelURL}}" formnovalidate>{{t "common.cancel"}}</button>
+  </div>
+</form>
 {{end}}

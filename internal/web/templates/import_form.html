@@ -1,14 +1,23 @@
 {{define "title"}}{{t "import.title"}} · Skrá{{end}}
 {{define "content"}}
-<p><a href="/books/{{.Book.PublicID}}">← {{.Book.Name}}</a></p>
+<p><a class="backlink" href="/books">{{icon "arrow-left"}} {{t "books.title"}}</a></p>
 <h1>{{t "import.title"}}</h1>
 {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
 <p class="muted">{{t "import.desc"}}</p>
-<form class="stack" method="post" action="{{.UploadURL}}" enctype="multipart/form-data">
+<form class="stack" method="post" action="/import" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <label>{{t "import.vcard_file"}}
-    <input type="file" name="file" accept=".vcf,text/vcard" required>
+  <label>{{t "import.target"}}
+    <select name="book">
+      {{range .Books}}<option value="{{.PublicID}}"{{if eq .PublicID $.SelectedBook}} selected{{end}}>{{.Name}}</option>{{end}}
+      <option value="new"{{if eq .SelectedBook "new"}} selected{{end}}>{{t "import.new_book"}}</option>
+    </select>
   </label>
-  <button class="btn" type="submit">{{t "import.preview"}}</button>
+  <label>{{t "books.book_name"}} <input type="text" name="name" value="{{.Name}}"></label>
+  <p class="muted">{{t "import.new_book_hint"}}</p>
+  <label>{{t "import.vcard_file"}} <input type="file" name="file" accept=".vcf,text/vcard" required></label>
+  <div class="actions">
+    <button class="btn" type="submit">{{icon "upload"}} {{t "import.preview"}}</button>
+    <a class="btn btn-secondary" href="/books">{{t "common.cancel"}}</a>
+  </div>
 </form>
 {{end}}

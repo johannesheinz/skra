@@ -13,6 +13,7 @@ import (
 
 	"github.com/johannesheinz/skra/internal/db"
 	"github.com/johannesheinz/skra/internal/ids"
+	"github.com/johannesheinz/skra/internal/importing"
 	"github.com/johannesheinz/skra/internal/vcardio"
 )
 
@@ -43,11 +44,13 @@ type ContactInput struct {
 	Org        string
 	Title      string
 	Birthday   string
+	Gender     string
 	Note       string
 	Emails     []vcardio.Typed
 	Phones     []vcardio.Typed
 	Addresses  []vcardio.Address
 	URLs       []string
+	Categories []string
 
 	// Legacy convenience: folded into Emails/Phones when those are empty.
 	PrimaryEmail string
@@ -67,11 +70,13 @@ func (in ContactInput) toDetails() vcardio.Details {
 		Org:           strings.TrimSpace(in.Org),
 		Title:         strings.TrimSpace(in.Title),
 		Birthday:      strings.TrimSpace(in.Birthday),
+		Gender:        strings.TrimSpace(in.Gender),
 		Note:          strings.TrimSpace(in.Note),
 		Emails:        in.Emails,
 		Phones:        in.Phones,
 		Addresses:     in.Addresses,
 		URLs:          in.URLs,
+		Categories:    in.Categories,
 	}
 	if len(d.Emails) == 0 && strings.TrimSpace(in.PrimaryEmail) != "" {
 		d.Emails = []vcardio.Typed{{Value: strings.TrimSpace(in.PrimaryEmail)}}
@@ -107,20 +112,27 @@ func CreateContact(ctx context.Context, d *db.DB, addressBookID int64, in Contac
 	}
 
 	given, family, postal, country := sortKeysFromDetails(details)
-	res, err := d.ExecWrite(ctx,
-		`INSERT INTO contacts
-		   (public_id, address_book_id, full_name, org, primary_email, primary_phone, has_photo, vcard_raw, uid, etag,
-		    birthday, given_name, family_name, postal_code, country)
-		 VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		publicID, addressBookID, name, nullString(details.Org), nullString(details.PrimaryEmail()),
-		nullString(details.PrimaryPhone()), vcardRaw, uid, etag,
-		NormalizeBirthday(details.Birthday), given, family, postal, country)
+	var id int64
+	err = d.Write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO contacts
+			   (public_id, address_book_id, full_name, org, primary_email, primary_phone, has_photo, vcard_raw, uid, etag,
+			    birthday, given_name, family_name, postal_code, country)
+			 VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			publicID, addressBookID, name, nullString(details.Org), nullString(details.PrimaryEmail()),
+			nullString(details.PrimaryPhone()), vcardRaw, uid, etag,
+			NormalizeBirthday(details.Birthday), given, family, postal, country)
+		if err != nil {
+			return fmt.Errorf("insert contact: %w", err)
+		}
+		id, err = res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		return insertContactCategories(ctx, tx, id, details.Categories)
+	})
 	if err != nil {
 		return Contact{}, fmt.Errorf("models: insert contact: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return Contact{}, err
 	}
 
 	return Contact{
@@ -141,24 +153,101 @@ func UpdateContact(ctx context.Context, d *db.DB, contact Contact, in ContactInp
 	if err != nil {
 		return err
 	}
-	vcardRaw, err := vcardio.Encode(details, contact.UID)
-	if err != nil {
-		return fmt.Errorf("models: encode vcard: %w", err)
-	}
 	given, family, postal, country := sortKeysFromDetails(details)
-	_, err = d.ExecWrite(ctx,
-		`UPDATE contacts
-		    SET full_name = ?, org = ?, primary_email = ?, primary_phone = ?,
-		        vcard_raw = ?, etag = ?, birthday = ?,
-		        given_name = ?, family_name = ?, postal_code = ?, country = ?,
-		        updated_at = datetime('now')
-		  WHERE id = ?`,
-		name, nullString(details.Org), nullString(details.PrimaryEmail()), nullString(details.PrimaryPhone()),
-		vcardRaw, etag, NormalizeBirthday(details.Birthday), given, family, postal, country, contact.ID)
+	err = d.Write(ctx, func(tx *sql.Tx) error {
+		// Merge into the existing card so properties Skrá does not model (RELATED, X-…) survive the edit.
+		var existingRaw string
+		if err := tx.QueryRowContext(ctx, `SELECT vcard_raw FROM contacts WHERE id = ?`, contact.ID).Scan(&existingRaw); err != nil {
+			return fmt.Errorf("read contact vcard: %w", err)
+		}
+		vcardRaw, err := vcardio.EncodeMerged(existingRaw, details, contact.UID)
+		if err != nil {
+			return fmt.Errorf("encode vcard: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE contacts
+			    SET full_name = ?, org = ?, primary_email = ?, primary_phone = ?,
+			        vcard_raw = ?, etag = ?, birthday = ?,
+			        given_name = ?, family_name = ?, postal_code = ?, country = ?,
+			        updated_at = datetime('now')
+			  WHERE id = ?`,
+			name, nullString(details.Org), nullString(details.PrimaryEmail()), nullString(details.PrimaryPhone()),
+			vcardRaw, etag, NormalizeBirthday(details.Birthday), given, family, postal, country, contact.ID); err != nil {
+			return fmt.Errorf("update contact: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM contact_categories WHERE contact_id = ?`, contact.ID); err != nil {
+			return fmt.Errorf("clear categories: %w", err)
+		}
+		return insertContactCategories(ctx, tx, contact.ID, details.Categories)
+	})
 	if err != nil {
 		return fmt.Errorf("models: update contact: %w", err)
 	}
 	return nil
+}
+
+// insertContactCategories stores the denormalized tag rows for one contact.
+func insertContactCategories(ctx context.Context, tx *sql.Tx, contactID int64, categories []string) error {
+	seen := make(map[string]bool, len(categories))
+	for _, category := range categories {
+		category = strings.TrimSpace(category)
+		if category == "" || seen[category] {
+			continue
+		}
+		seen[category] = true
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO contact_categories (contact_id, category) VALUES (?, ?)`,
+			contactID, category); err != nil {
+			return fmt.Errorf("insert category: %w", err)
+		}
+	}
+	return nil
+}
+
+// ContactPublicIDsByUID resolves relation targets inside one book, so the detail
+// view can link a stored relation UID to a contact the viewer is allowed to see.
+func ContactPublicIDsByUID(ctx context.Context, d *db.DB, addressBookID int64, uids []string) (map[string]string, error) {
+	unique := make([]string, 0, len(uids))
+	seen := make(map[string]bool, len(uids))
+	for _, uid := range uids {
+		uid = strings.TrimSpace(uid)
+		if uid == "" || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		unique = append(unique, uid)
+	}
+	if len(unique) == 0 {
+		return map[string]string{}, nil
+	}
+
+	args := make([]any, 0, len(unique)+1)
+	args = append(args, addressBookID)
+	placeholders := make([]string, len(unique))
+	for i, uid := range unique {
+		args = append(args, uid)
+		placeholders[i] = "?"
+	}
+	rows, err := d.QueryContext(ctx,
+		`SELECT uid, public_id FROM contacts WHERE address_book_id = ? AND uid IN (`+strings.Join(placeholders, ",")+`)`,
+		args...)
+	if err != nil {
+		return nil, fmt.Errorf("models: resolve relation uids: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[string]string, len(unique))
+	for rows.Next() {
+		var uid, publicID string
+		if err := rows.Scan(&uid, &publicID); err != nil {
+			return nil, fmt.Errorf("models: scan relation uid: %w", err)
+		}
+		out[uid] = publicID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("models: iterate relation uids: %w", err)
+	}
+	return out, nil
 }
 
 // GetContactDetails loads a contact and its parsed rich Details (from vcard_raw) for the detail and edit views.
@@ -216,6 +305,15 @@ func GetContactByPublicID(ctx context.Context, d *db.DB, publicID string) (Conta
 	return c, err
 }
 
+// colorForBook picks the stored palette colour, falling back to the legacy
+// id-derived bucket for books created before colours were selectable.
+func colorForBook(bookID, colorIndex int64) int {
+	if colorIndex >= 0 && colorIndex < BookColorCount {
+		return int(colorIndex)
+	}
+	return int(bookID % BookColorCount)
+}
+
 // RecentContact is a recently-added contact with its book, for the dashboard.
 type RecentContact struct {
 	PublicID     string
@@ -228,7 +326,7 @@ type RecentContact struct {
 
 // RecentContactsForUser returns the most recently created contacts across the books a user may see (admins see all), newest first.
 func RecentContactsForUser(ctx context.Context, d *db.DB, user User, limit int) ([]RecentContact, error) {
-	const base = `SELECT c.public_id, c.full_name, c.has_photo, ab.name, ab.public_id, ab.id
+	const base = `SELECT c.public_id, c.full_name, c.has_photo, ab.name, ab.public_id, ab.id, ab.color
 		FROM contacts c JOIN address_books ab ON ab.id = c.address_book_id`
 	var (
 		rows *sql.Rows
@@ -250,12 +348,12 @@ func RecentContactsForUser(ctx context.Context, d *db.DB, user User, limit int) 
 	var out []RecentContact
 	for rows.Next() {
 		var rc RecentContact
-		var hasPhoto, bookID int64
-		if err := rows.Scan(&rc.PublicID, &rc.FullName, &hasPhoto, &rc.BookName, &rc.BookPublicID, &bookID); err != nil {
+		var hasPhoto, bookID, colorIndex int64
+		if err := rows.Scan(&rc.PublicID, &rc.FullName, &hasPhoto, &rc.BookName, &rc.BookPublicID, &bookID, &colorIndex); err != nil {
 			return nil, fmt.Errorf("models: scan recent contact: %w", err)
 		}
 		rc.HasPhoto = hasPhoto != 0
-		rc.BookColor = int(bookID % BookColorCount)
+		rc.BookColor = colorForBook(bookID, colorIndex)
 		out = append(out, rc)
 	}
 	if err := rows.Err(); err != nil {
@@ -285,7 +383,7 @@ func SearchContactsForUser(ctx context.Context, d *db.DB, user User, query strin
 	}
 	like := "%" + q + "%"
 	// org and primary_email are nullable columns; coalesce so a NULL scans as "".
-	const cols = `SELECT c.public_id, c.full_name, COALESCE(c.org, ''), COALESCE(c.primary_email, ''), c.has_photo, ab.name, ab.public_id, ab.id
+	const cols = `SELECT c.public_id, c.full_name, COALESCE(c.org, ''), COALESCE(c.primary_email, ''), c.has_photo, ab.name, ab.public_id, ab.id, ab.color
 		FROM contacts c JOIN address_books ab ON ab.id = c.address_book_id`
 	const match = ` (c.full_name LIKE ? OR c.org LIKE ? OR c.primary_email LIKE ? OR c.primary_phone LIKE ?)`
 	const order = ` ORDER BY c.full_name COLLATE NOCASE, c.id LIMIT ?`
@@ -310,11 +408,11 @@ func SearchContactsForUser(ctx context.Context, d *db.DB, user User, query strin
 	var out []SearchResult
 	for rows.Next() {
 		var sr SearchResult
-		var hasPhoto, bookID int64
-		if err := rows.Scan(&sr.PublicID, &sr.FullName, &sr.Org, &sr.PrimaryEmail, &hasPhoto, &sr.BookName, &sr.BookPublicID, &bookID); err != nil {
+		var hasPhoto, bookID, colorIndex int64
+		if err := rows.Scan(&sr.PublicID, &sr.FullName, &sr.Org, &sr.PrimaryEmail, &hasPhoto, &sr.BookName, &sr.BookPublicID, &bookID, &colorIndex); err != nil {
 			return nil, fmt.Errorf("models: scan search result: %w", err)
 		}
-		sr.BookColor = int(bookID % BookColorCount)
+		sr.BookColor = colorForBook(bookID, colorIndex)
 		sr.HasPhoto = hasPhoto != 0
 		out = append(out, sr)
 	}
@@ -415,7 +513,7 @@ func UpcomingBirthdaysForUser(ctx context.Context, d *db.DB, user User, limit in
 		THEN strftime('%Y','now') || substr(c.birthday, 5)
 		ELSE CAST(CAST(strftime('%Y','now') AS INTEGER) + 1 AS TEXT) || substr(c.birthday, 5)
 	END`
-	const base = `SELECT c.public_id, c.full_name, c.has_photo, ab.name, ab.public_id, ab.id, c.birthday
+	const base = `SELECT c.public_id, c.full_name, c.has_photo, ab.name, ab.public_id, ab.id, ab.color, c.birthday
 		FROM contacts c JOIN address_books ab ON ab.id = c.address_book_id
 		WHERE c.birthday IS NOT NULL AND length(c.birthday) = 10`
 	var (
@@ -439,15 +537,15 @@ func UpcomingBirthdaysForUser(ctx context.Context, d *db.DB, user User, limit in
 	var out []UpcomingBirthday
 	for rows.Next() {
 		var (
-			ub               UpcomingBirthday
-			hasPhoto, bookID int64
-			birthday         string
+			ub                           UpcomingBirthday
+			hasPhoto, bookID, colorIndex int64
+			birthday                     string
 		)
-		if err := rows.Scan(&ub.PublicID, &ub.FullName, &hasPhoto, &ub.BookName, &ub.BookPublicID, &bookID, &birthday); err != nil {
+		if err := rows.Scan(&ub.PublicID, &ub.FullName, &hasPhoto, &ub.BookName, &ub.BookPublicID, &bookID, &colorIndex, &birthday); err != nil {
 			return nil, fmt.Errorf("models: scan upcoming birthday: %w", err)
 		}
 		ub.HasPhoto = hasPhoto != 0
-		ub.BookColor = int(bookID % BookColorCount)
+		ub.BookColor = colorForBook(bookID, colorIndex)
 		year, month, day := atoi2(birthday[0:4]), atoi2(birthday[5:7]), atoi2(birthday[8:10])
 		ub.Month, ub.Day = time.Month(month), day
 		occYear := occurrenceYear(now, month, day)
@@ -564,6 +662,59 @@ func BackfillSortKeys(ctx context.Context, d *db.DB) (int, error) {
 	return len(todo), nil
 }
 
+// BackfillContactCategories populates contact_categories for cards that carry
+// CATEGORIES but predate the denormalized table. It is idempotent.
+func BackfillContactCategories(ctx context.Context, d *db.DB) (int, error) {
+	rows, err := d.QueryContext(ctx,
+		`SELECT id, vcard_raw FROM contacts
+		 WHERE vcard_raw LIKE '%CATEGORIES:%'
+		   AND id NOT IN (SELECT contact_id FROM contact_categories)`)
+	if err != nil {
+		return 0, fmt.Errorf("models: backfill categories scan: %w", err)
+	}
+	type pending struct {
+		id         int64
+		categories []string
+	}
+	var todo []pending
+	for rows.Next() {
+		var (
+			id       int64
+			vcardRaw string
+		)
+		if err := rows.Scan(&id, &vcardRaw); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("models: backfill categories row: %w", err)
+		}
+		details, err := vcardio.Parse(vcardRaw)
+		if err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("models: backfill categories parse contact %d: %w", id, err)
+		}
+		if len(details.Categories) > 0 {
+			todo = append(todo, pending{id: id, categories: details.Categories})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("models: backfill categories iterate: %w", err)
+	}
+	_ = rows.Close()
+
+	err = d.Write(ctx, func(tx *sql.Tx) error {
+		for _, p := range todo {
+			if err := insertContactCategories(ctx, tx, p.id, p.categories); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("models: backfill categories: %w", err)
+	}
+	return len(todo), nil
+}
+
 // GetContactByID resolves a contact by its internal id.
 func GetContactByID(ctx context.Context, d *db.DB, id int64) (Contact, error) {
 	c, err := scanContact(d.QueryRowContext(ctx,
@@ -601,12 +752,26 @@ func contactOrderBy(sort string, desc bool) string {
 // ListContacts returns a page of contacts in a book, optionally filtered by a case-insensitive substring across the structured columns and ordered by the given (whitelisted) sort key and direction, plus the total matching count for pagination.
 // A limit of -1 returns every matching row (SQLite treats LIMIT -1 as no limit).
 func ListContacts(ctx context.Context, d *db.DB, addressBookID int64, query, sort string, desc bool, limit, offset int) ([]Contact, int, error) {
+	return ListContactsFiltered(ctx, d, addressBookID, query, sort, desc, nil, limit, offset)
+}
+
+// ListContactsFiltered is ListContacts with an optional category filter.
+// Multiple categories are OR-ed: a contact matches when it carries any of them.
+func ListContactsFiltered(ctx context.Context, d *db.DB, addressBookID int64, query, sort string, desc bool, categories []string, limit, offset int) ([]Contact, int, error) {
 	where := "address_book_id = ?"
 	args := []any{addressBookID}
 	if q := strings.TrimSpace(query); q != "" {
 		like := "%" + q + "%"
 		where += " AND (full_name LIKE ? OR org LIKE ? OR primary_email LIKE ? OR primary_phone LIKE ?)"
 		args = append(args, like, like, like, like)
+	}
+	if cats := trimmedUnique(categories); len(cats) > 0 {
+		placeholders := make([]string, len(cats))
+		for i, c := range cats {
+			args = append(args, c)
+			placeholders[i] = "?"
+		}
+		where += " AND id IN (SELECT contact_id FROM contact_categories WHERE category IN (" + strings.Join(placeholders, ",") + "))"
 	}
 
 	var total int
@@ -636,6 +801,123 @@ func ListContacts(ctx context.Context, d *db.DB, addressBookID int64, query, sor
 		return nil, 0, fmt.Errorf("models: iterate contacts: %w", err)
 	}
 	return contacts, total, nil
+}
+
+// DedupCandidates reduces a book's contacts to the keys the import analyser
+// needs. vcard_raw is parsed so all emails/phones count, with the denormalized
+// columns as a fallback for a card that does not parse.
+func DedupCandidates(ctx context.Context, d *db.DB, addressBookID int64) ([]importing.Candidate, error) {
+	rows, err := d.QueryContext(ctx,
+		`SELECT id, public_id, uid, full_name, birthday, primary_email, primary_phone, vcard_raw
+		 FROM contacts WHERE address_book_id = ?`, addressBookID)
+	if err != nil {
+		return nil, fmt.Errorf("models: list dedup candidates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []importing.Candidate
+	for rows.Next() {
+		var (
+			id                     int64
+			publicID, uid, name    string
+			vcardRaw               string
+			birthday, email, phone sql.NullString
+		)
+		if err := rows.Scan(&id, &publicID, &uid, &name, &birthday, &email, &phone, &vcardRaw); err != nil {
+			return nil, fmt.Errorf("models: scan dedup candidate: %w", err)
+		}
+		candidate := importing.Candidate{
+			ID: id, PublicID: publicID, UID: uid, Name: name, Birthday: birthday.String,
+		}
+		if details, err := vcardio.Parse(vcardRaw); err == nil {
+			if candidate.Name == "" {
+				candidate.Name = details.DisplayName()
+			}
+			if candidate.Birthday == "" {
+				candidate.Birthday = details.Birthday
+			}
+			for _, e := range details.Emails {
+				candidate.Emails = append(candidate.Emails, e.Value)
+			}
+			for _, p := range details.Phones {
+				candidate.Phones = append(candidate.Phones, p.Value)
+			}
+		}
+		if len(candidate.Emails) == 0 && email.String != "" {
+			candidate.Emails = append(candidate.Emails, email.String)
+		}
+		if len(candidate.Phones) == 0 && phone.String != "" {
+			candidate.Phones = append(candidate.Phones, phone.String)
+		}
+		out = append(out, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("models: iterate dedup candidates: %w", err)
+	}
+	return out, nil
+}
+
+// GetContactMergeSource loads what a merge needs: the raw card (for
+// EncodeMerged), the parsed details, and whether a photo already exists.
+func GetContactMergeSource(ctx context.Context, d *db.DB, contactID int64) (string, string, bool, vcardio.Details, error) {
+	var raw, uid string
+	var hasPhoto int64
+	err := d.QueryRowContext(ctx,
+		`SELECT vcard_raw, uid, has_photo FROM contacts WHERE id = ?`, contactID).
+		Scan(&raw, &uid, &hasPhoto)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, vcardio.Details{}, ErrContactNotFound
+	}
+	if err != nil {
+		return "", "", false, vcardio.Details{}, fmt.Errorf("models: load merge source: %w", err)
+	}
+	details, err := vcardio.Parse(raw)
+	if err != nil {
+		return "", "", false, vcardio.Details{}, fmt.Errorf("models: parse merge source: %w", err)
+	}
+	return raw, uid, hasPhoto != 0, details, nil
+}
+
+// ListCategories returns the distinct category tags used in one book, sorted
+// alphabetically (case-insensitively) for the filter control.
+func ListCategories(ctx context.Context, d *db.DB, addressBookID int64) ([]string, error) {
+	rows, err := d.QueryContext(ctx,
+		`SELECT DISTINCT cc.category
+		 FROM contact_categories cc
+		 JOIN contacts c ON c.id = cc.contact_id
+		 WHERE c.address_book_id = ?
+		 ORDER BY cc.category COLLATE NOCASE`, addressBookID)
+	if err != nil {
+		return nil, fmt.Errorf("models: list categories: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var categories []string
+	for rows.Next() {
+		var category string
+		if err := rows.Scan(&category); err != nil {
+			return nil, fmt.Errorf("models: scan category: %w", err)
+		}
+		categories = append(categories, category)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("models: iterate categories: %w", err)
+	}
+	return categories, nil
+}
+
+func trimmedUnique(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
 }
 
 // ContactExport carries the fields needed to export a contact: the structured columns for CSV and the canonical vcard_raw for vCard.

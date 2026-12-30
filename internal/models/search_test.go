@@ -93,7 +93,7 @@ func TestSearchContactsForUserSetsBookColor(t *testing.T) {
 	d := testutil.NewDB(t)
 	ctx := context.Background()
 	owner, _ := models.CreateUser(ctx, d, "owner", "o@example.com", "h", models.RoleUser)
-	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Book", "")
+	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Book", "", 7)
 	if _, err := models.CreateContact(ctx, d, book.ID, models.ContactInput{FullName: "Zoe Zulu"}); err != nil {
 		t.Fatal(err)
 	}

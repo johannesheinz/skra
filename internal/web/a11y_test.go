@@ -39,7 +39,7 @@ func TestAccessibilityInvariants(t *testing.T) {
 		"/books/" + book.PublicID + "/contacts/new",
 		"/books/" + book.PublicID + "/members",
 		"/books/" + book.PublicID + "/shares",
-		"/books/" + book.PublicID + "/import",
+		"/import?book=" + book.PublicID,
 		"/contacts/" + contact.PublicID,
 		"/contacts/" + contact.PublicID + "/edit",
 		"/account",

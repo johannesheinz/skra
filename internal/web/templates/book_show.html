@@ -13,7 +13,7 @@
         {{if .CanManage}}
         <a class="menu-item" href="/books/{{.Book.PublicID}}/members">{{icon "users"}} {{t "book.members"}}</a>
         <a class="menu-item" href="/books/{{.Book.PublicID}}/shares">{{icon "share-2"}} {{t "book.manage_sharing"}}</a>
-        <a class="menu-item" href="/books/{{.Book.PublicID}}/import">{{icon "upload"}} {{t "book.import"}}</a>
+        <a class="menu-item" href="/import?book={{.Book.PublicID}}">{{icon "upload"}} {{t "book.import"}}</a>
         {{end}}
         <a class="menu-item" href="/books/{{.Book.PublicID}}/export.vcf">{{icon "download"}} {{t "book.export_vcard"}}</a>
         <a class="menu-item" href="/books/{{.Book.PublicID}}/export.csv">{{icon "download"}} {{t "book.export_csv"}}</a>
@@ -30,8 +30,20 @@
 
 <form class="book-search" role="search" method="get" action="/books/{{.Book.PublicID}}"
       hx-get="/books/{{.Book.PublicID}}" hx-target="#book-results" hx-swap="innerHTML"
-      hx-trigger="input changed delay:300ms, search, submit" hx-push-url="true">
+      hx-trigger="input changed delay:300ms, change, search, submit" hx-push-url="true">
   <span class="search-field">{{icon "search"}}<input type="search" name="q" value="{{.Query}}" placeholder="{{t "book.search_placeholder"}}" aria-label="{{t "book.search_placeholder"}}" autocomplete="off"></span>
+  {{if .Categories}}
+  <div class="filter-chips" role="group" aria-label="{{t "book.filter_categories"}}">
+    {{range .Categories}}
+    <label class="filter-chip">
+      <input type="checkbox" name="category" value="{{.}}"{{if index $.SelectedCategories .}} checked{{end}}>
+      <span class="chip-check" aria-hidden="true"></span>
+      <span>{{.}}</span>
+    </label>
+    {{end}}
+    {{if .ClearURL}}<a class="filter-clear" href="{{.ClearURL}}">{{t "book.clear_filters"}}</a>{{end}}
+  </div>
+  {{end}}
   <button class="btn btn-secondary btn-icon" type="submit" data-js-hide aria-label="{{t "common.search"}}" title="{{t "common.search"}}">{{icon "search"}}</button>
 </form>
 
