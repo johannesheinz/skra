@@ -325,7 +325,11 @@ func encodeToString(card vcard.Card) (string, error) {
 	if err := vcard.NewEncoder(&buf).Encode(card); err != nil {
 		return "", err
 	}
-	return buf.String(), nil
+	raw := buf.String()
+	if _, err := vcard.NewDecoder(strings.NewReader(raw)).Decode(); err != nil {
+		return "", fmt.Errorf("vcardio: encoded card is unreadable: %w", err)
+	}
+	return raw, nil
 }
 
 // Parse reads a vCard string into Details.
