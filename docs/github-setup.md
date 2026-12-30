@@ -51,4 +51,6 @@ Renovate only runs once enabled — `renovate.json` alone does nothing:
 - **Branch protection** on `main`: require a pull request with 0 approvals and the `test` and `docker` checks, and disallow force pushes.
 - **Ruleset** on `main`: require one approval, with the repository admin role on the bypass list as *exempt*.
   Contributors then always need an approval, while the owner can merge their own pull requests, which GitHub does not let them approve.
+- **Settings → General → Pull Requests**: allow only squash merging, with the pull request title and description as the commit message, and delete head branches automatically.
+  The description becomes the commit message on `main`, so write it as one.
 - Consider adding **CodeQL** if you want static security analysis on top of `govulncheck`.
