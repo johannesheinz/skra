@@ -4,7 +4,7 @@
 
 <form class="import-match" method="get" action="{{.PreviewURL}}"
       hx-get="{{.PreviewURL}}" hx-target="#import-preview" hx-swap="innerHTML"
-      hx-trigger="change" hx-push-url="true">
+      hx-trigger="change" hx-push-url="true" hx-sync="this:replace">
   <fieldset>
     <legend>{{t "import.match_on"}}</legend>
     <div class="import-keys">

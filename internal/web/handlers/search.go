@@ -28,11 +28,18 @@ func (h *Handlers) searchData(r *http.Request, user models.User, query string) (
 	}, nil
 }
 
+// wantsFragment reports whether htmx issued the request.
+// Page and fragment share a URL, so the response is marked to vary by that header; otherwise the browser's Back button can show a cached fragment as the whole page.
+func wantsFragment(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Add("Vary", "HX-Request")
+	return r.Header.Get("HX-Request") != ""
+}
+
 // renderSearchFragment answers a host page's htmx live-search request by rendering
 // just the results fragment. It reports whether it handled the request, so a host
 // handler can `if h.renderSearchFragment(...) { return }` before its normal render.
 func (h *Handlers) renderSearchFragment(w http.ResponseWriter, r *http.Request, user models.User) bool {
-	if r.Header.Get("HX-Request") == "" {
+	if !wantsFragment(w, r) {
 		return false
 	}
 	data, err := h.searchData(r, user, r.URL.Query().Get("q"))

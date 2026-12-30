@@ -32,6 +32,6 @@
   });
   // htmx replaces the results/footer when the match keys change; the fresh
   // fragment has no exclusions, so this resets the summary too.
-  document.body.addEventListener("htmx:afterSwap", update);
+  document.body.addEventListener("htmx:after:swap", update);
   document.addEventListener("DOMContentLoaded", update);
 })();
