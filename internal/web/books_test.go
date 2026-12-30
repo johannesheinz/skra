@@ -165,6 +165,9 @@ func TestGlobalSearchFoldedIntoDashboard(t *testing.T) {
 	if !strings.Contains(strings.ToLower(full.Body.String()), "<!doctype") {
 		t.Error("full-page search should render the whole page")
 	}
+	if vary := full.Header().Get("Vary"); vary != "HX-Request" {
+		t.Errorf("full-page search Vary = %q, want HX-Request", vary)
+	}
 
 	// htmx request returns only the results fragment.
 	req := httptest.NewRequest(http.MethodGet, "/?q=Zoe", nil)
@@ -177,6 +180,9 @@ func TestGlobalSearchFoldedIntoDashboard(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(frag.Body.String()), "<!doctype") {
 		t.Error("htmx search should return the fragment only, not the whole page")
+	}
+	if vary := frag.Header().Get("Vary"); vary != "HX-Request" {
+		t.Errorf("htmx search Vary = %q, want HX-Request", vary)
 	}
 
 	// The standalone /search page is gone.
@@ -202,6 +208,9 @@ func TestBookContactSearchLiveFragment(t *testing.T) {
 	if full.Code != http.StatusOK || !strings.Contains(strings.ToLower(full.Body.String()), "<!doctype") {
 		t.Fatalf("book page = %d, not a full page", full.Code)
 	}
+	if vary := full.Header().Get("Vary"); vary != "HX-Request" {
+		t.Errorf("book page Vary = %q, want HX-Request", vary)
+	}
 
 	// htmx search returns just the results region (the count heading, no full page).
 	req := httptest.NewRequest(http.MethodGet, base+"?q=Zoe", nil)
@@ -214,6 +223,9 @@ func TestBookContactSearchLiveFragment(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(frag.Body.String()), "<!doctype") {
 		t.Error("book htmx search should return the results fragment only")
+	}
+	if vary := frag.Header().Get("Vary"); vary != "HX-Request" {
+		t.Errorf("book htmx search Vary = %q, want HX-Request", vary)
 	}
 }
 

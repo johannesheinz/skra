@@ -30,7 +30,7 @@
 
 <form class="book-search" role="search" method="get" action="/books/{{.Book.PublicID}}"
       hx-get="/books/{{.Book.PublicID}}" hx-target="#book-results" hx-swap="innerHTML"
-      hx-trigger="input changed delay:300ms, change, search, submit" hx-push-url="true">
+      hx-trigger="input changed delay:300ms, change, search, submit" hx-push-url="true" hx-sync="this:replace">
   <span class="search-field">{{icon "search"}}<input type="search" name="q" value="{{.Query}}" placeholder="{{t "book.search_placeholder"}}" aria-label="{{t "book.search_placeholder"}}" autocomplete="off"></span>
   {{if .Categories}}
   <div class="filter-chips" role="group" aria-label="{{t "book.filter_categories"}}">

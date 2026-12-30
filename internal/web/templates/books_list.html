@@ -4,7 +4,7 @@
 
 <form class="global-search" role="search" method="get" action="/books"
       hx-get="/books" hx-target="#search-results" hx-swap="innerHTML"
-      hx-trigger="input changed delay:300ms, search, submit" hx-push-url="true">
+      hx-trigger="input changed delay:300ms, search, submit" hx-push-url="true" hx-sync="this:replace">
   <input type="search" name="q" value="{{.Query}}" placeholder="{{t "search.placeholder"}}" aria-label="{{t "search.placeholder"}}" autocomplete="off">
   <button class="btn btn-secondary btn-icon" type="submit" data-js-hide aria-label="{{t "common.search"}}" title="{{t "common.search"}}">{{icon "search"}}</button>
 </form>

@@ -199,7 +199,7 @@ func (h *Handlers) ImportPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	// The criteria form swaps just the result/commit region as the selection
 	// changes; the fragment needs its own CSRF token.
-	if r.Header.Get("HX-Request") != "" {
+	if wantsFragment(w, r) {
 		token, err := auth.IssueCSRF(w, h.CookieSecure)
 		if err != nil {
 			h.Logger.Error("issue csrf failed", "err", err)

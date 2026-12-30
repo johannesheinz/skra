@@ -189,7 +189,7 @@ func (h *Handlers) BookShow(w http.ResponseWriter, r *http.Request) {
 	// Live search swaps just the results region; the search box lives outside it
 	// and keeps focus. The list-prefs form inside needs a fresh CSRF token, which
 	// the full-page render would otherwise inject.
-	if r.Header.Get("HX-Request") != "" {
+	if wantsFragment(w, r) {
 		token, err := auth.IssueCSRF(w, h.CookieSecure)
 		if err != nil {
 			h.Logger.Error("issue csrf failed", "err", err)
