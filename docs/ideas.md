@@ -134,7 +134,7 @@ Consider adding it together with the multiple-address-books change so the search
 
 ## 3. Contact de-duplication
 
-Import already de-duplicates at ingest time (by UID, then email), but duplicates still accumulate from manual entry, merges of address books, and imports run with the "import everything as new" option.
+Import already de-duplicates at ingest time (by UID, email, phone, or name + birthday, as selected), but duplicates still accumulate from manual entry and from imports run with the “import as new” action.
 A maintenance feature would find and merge existing duplicates within a book (and, once contacts can span books, across the books a user manages).
 
 Shape:

@@ -10,7 +10,7 @@ git remote add origin git@github.com:<owner>/skra.git
 git push -u origin main
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every push to `main` and on `v*` tags.
+CI (`.github/workflows/ci.yml`) runs on every push to `main`, on `v*` tags, and on pull requests (which build the image but never push it).
 The image name is derived from the repo (`ghcr.io/<owner>/skra`), so nothing to configure there.
 
 ## 2. Actions permissions (required for image push + releases)
@@ -23,18 +23,10 @@ For those to take effect:
 
 No custom repository **secrets** are required — `GITHUB_TOKEN` is provided automatically. (The only secrets Skrá needs are the `SKRA_*` runtime env vars **on the deployment host**, not in CI.)
 
-## 3. Cut the first automated release
+## 3. Cut a release
 
-The `release` job only runs from the workflow present **at the tagged commit**, and the existing `v1.1.0` tag predates it.
-So for the first auto-release, tag a commit that includes the workflow:
-
-```sh
-git tag -a v1.1.1 -m "Skrá 1.1.1" && git push origin v1.1.1
-# (or move v1.1.0: git tag -d v1.1.0 && git tag -a v1.1.0 -m "…" && git push -f origin v1.1.0)
-```
-
-Pushing the tag builds + pushes the image and creates a published GitHub Release with the cross-compiled binaries, `SHA256SUMS`, and a link to the image.
-See [Releases](development.md#releases).
+Push a `vX.Y.Z` tag on a commit of `main`; there is nothing to click on GitHub.
+The steps, and what the tag triggers, are in [Releases](development.md#releases).
 
 ## 4. Make the container image public (optional)
 
@@ -56,5 +48,7 @@ Renovate only runs once enabled — `renovate.json` alone does nothing:
 ## 6. Recommended hardening (optional)
 
 - **Settings → Code security**: enable **Dependabot alerts** (vulnerability alerts complement Renovate's update PRs) and **secret scanning**.
-- **Branch protection / ruleset** on `main`: require the `test` (and `docker`) checks to pass before merge.
+- **Branch protection** on `main`: require a pull request with 0 approvals and the `test` and `docker` checks, and disallow force pushes.
+- **Ruleset** on `main`: require one approval, with the repository admin role on the bypass list as *exempt*.
+  Contributors then always need an approval, while the owner can merge their own pull requests, which GitHub does not let them approve.
 - Consider adding **CodeQL** if you want static security analysis on top of `govulncheck`.

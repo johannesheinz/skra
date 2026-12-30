@@ -13,7 +13,8 @@ It is built for a single instance with many users — not multi-tenant SaaS — 
 ## What it does
 
 - Multi-user contacts with a global admin/user role plus per–address-book grants (viewer/manager).
-- Rich contacts: multiple typed emails, phones, and postal addresses, links, organization, title, birthday, note, and a photo.
+- Rich contacts: multiple typed emails, phones, and postal addresses, links, organization, title, birthday, gender, category tags, note, and a photo; relations from imported vCards are shown and linked.
+- Address books with a selectable colour, live search across all your books, category filters, and a dashboard with upcoming birthdays.
 - Import and export as vCard (`.vcf`), with CSV export as well; vCard import has a unified dry-run preview with configurable duplicate matching, merge, and per-row exclusion.
 - Share a book or a single contact via links, including public and PIN-gated modes for people without an account.
 - Per-user customization: light/dark theming, locale (`en-US` / `de-DE` / `en-DK`) with locale-aware date, number, and address formatting, and list preferences.
@@ -31,7 +32,14 @@ The easiest path is a prebuilt Docker image or a pre-compiled binary — no Go t
 docker pull ghcr.io/johannesheinz/skra:latest
 ```
 
-**Or a pre-compiled binary** — download the archive for your OS/architecture from the [releases page](https://github.com/johannesheinz/skra/releases) and extract the `skra` binary.
+`latest` follows the `main` branch; pin a version tag (`:X.Y.Z` or `:X.Y`) to stay on a release.
+
+**Or a pre-compiled binary** — download the file for your OS and architecture (Linux or macOS, amd64 or arm64) from the [releases page](https://github.com/johannesheinz/skra/releases).
+Check it against `SHA256SUMS`, then rename it to `skra` and make it executable:
+
+```sh
+mv skra-vX.Y.Z-linux-amd64 skra && chmod +x skra
+```
 
 ### 2. Configure
 
@@ -109,6 +117,7 @@ This is dev-only — cookies aren't Secure and the session key is a well-known v
 skra/
 ├── main.go                 # CLI dispatch (serve, create-admin, backup, version)
 ├── Dockerfile
+├── scripts/                # dev.sh and the demo-data seeder
 └── internal/
     ├── config/             # SKRA_* env loading + validation
     ├── ids/                # public_id / session / token generation
@@ -117,8 +126,13 @@ skra/
     ├── auth/               # argon2id, sessions, cookies, CSRF, middleware
     ├── rbac/               # can(user, book, action) resolver
     ├── models/             # users, grants, address books, contacts, photos
+    ├── vcardio/            # vcard_raw <-> editable contact details
+    ├── importing/          # vCard parsing and duplicate matching
+    ├── export/             # vCard and CSV export
+    ├── sharing/            # share modes, tokens, signed gate cookie
     ├── images/             # photo ingest pipeline (orient, strip, downscale, re-encode)
     ├── i18n/               # locale catalogs, matching, and formatters
+    ├── testutil/           # shared test database helper
     └── web/                # chi router, server lifecycle
         ├── handlers/       # HTTP handlers
         ├── static/         # embedded assets (CSS/JS/fonts/img) + serving
@@ -161,4 +175,4 @@ Rotation, encryption, offsite copies, `systemd`, and monitoring are covered in [
 ## License
 
 [MIT](LICENSE.md).
-Dependencies are permissively licensed and MIT-compatible: `go-chi/chi` (MIT) and `modernc.org/sqlite` (BSD-3-Clause), plus their BSD/MIT-licensed transitive dependencies.
+Dependencies are permissively licensed and MIT-compatible: `go-chi/chi` and `emersion/go-vcard` (MIT), `modernc.org/sqlite` and `golang.org/x/*` (BSD-3-Clause), plus their transitive dependencies.

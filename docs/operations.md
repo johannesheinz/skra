@@ -11,14 +11,14 @@ All configuration comes from `SKRA_*` environment variables; there are no defaul
 | Env var | Example | Purpose |
 |---|---|---|
 | `SKRA_LISTEN` | `127.0.0.1:3000` | Bind to localhost so only the proxy reaches it |
-| `SKRA_EXTERNAL_URL` | `https://contacts.example.com` | Public origin — builds absolute share links, redirects, and email links |
+| `SKRA_EXTERNAL_URL` | `https://contacts.example.com` | Public origin — builds absolute share links |
 | `SKRA_COOKIE_SECURE` | `true` | Force the `Secure` cookie flag |
-| `SKRA_SESSION_KEY` | (random, ≥32 chars) | Signs session and share-gate cookies; keep stable and secret |
+| `SKRA_SESSION_KEY` | (random, ≥32 chars) | Signs share-gate cookies; keep secret, and stable (changing it only makes visitors re-enter share PINs) |
 | `SKRA_DB_PATH` | `/var/lib/skra/skra.db` | SQLite file location |
 
 Rules that matter:
 
-- Absolute URLs and the `Secure` cookie flag derive from `SKRA_EXTERNAL_URL` / `SKRA_COOKIE_SECURE`, **not** the internal HTTP connection — the app sees plain HTTP behind the proxy, so naive code would set non-`Secure` cookies on an HTTPS site.
+- Share links and the `Secure` cookie flag derive from `SKRA_EXTERNAL_URL` / `SKRA_COOKIE_SECURE`, **not** the internal HTTP connection — the app sees plain HTTP behind the proxy, so naive code would set non-`Secure` cookies on an HTTPS site.
 - Division of responsibility — Proxy: TLS, coarse rate limiting, HSTS.
   App: authorization, CSP, `Referrer-Policy`, per-share throttling, secure-cookie flags.
 - For a public share link the secret token is in the URL path, so the proxy's access log records it.
@@ -55,9 +55,10 @@ The binary does not do the following — operate these around it:
 [Unit]
 Description=Skra
 After=network.target
+OnFailure=notify-failure@%n.service
 
 [Service]
-Type=simple                 # "notify" if implementing sd_notify/watchdog
+Type=simple
 User=skra
 Group=skra
 WorkingDirectory=/opt/skra
@@ -65,65 +66,63 @@ ExecStart=/opt/skra/skra serve
 EnvironmentFile=/etc/skra/skra.env
 Restart=on-failure
 RestartSec=5
-OnFailure=notify-failure@%n.service
-# WatchdogSec=30            # with Type=notify
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/lib/skra /var/log/skra
+ReadWritePaths=/var/lib/skra
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-> `ProtectSystem=strict` makes the filesystem read-only — the SQLite data dir and log dir **must** appear in `ReadWritePaths` or writes and backups fail.
+> `ProtectSystem=strict` makes the filesystem read-only — the SQLite data directory (and the backup destination, if a unit writes there) **must** appear in `ReadWritePaths` or writes fail.
+> `notify-failure@.service` is a unit you provide; drop the `OnFailure` line if you have none.
 
-## Logging and rotation
+## Logging
 
-Skrá logs via `log/slog` (JSON in production) to stdout.
-It logs the request id, method, route pattern (e.g. `/s/:token`, never the raw path), status, latency, and user id.
-It never logs contact PII or share tokens.
+Skrá writes JSON lines (`log/slog`) to stdout; there is no log file, and the log level is fixed.
+Fatal startup errors, such as a missing variable, go to stderr as plain text.
+It logs startup, shutdown, maintenance problems, and errors.
+There is **no access log** — take request counts, status codes, and latency from the reverse proxy.
+Contact data and share tokens are kept out of the log by design; contacts are identified by internal id.
 
-Choose one rotation approach:
+Under systemd, journald collects the output and handles rotation: set `SystemMaxUse=500M` and `MaxRetentionSec=2week` in `/etc/systemd/journald.conf`, and read it with `journalctl -u skra`.
+With Docker, use the logging driver's own rotation (e.g. `--log-opt max-size=10m --log-opt max-file=3`).
 
-- **journald (simplest):** log to stdout; configure `/etc/systemd/journald.conf` (`SystemMaxUse=500M`, `MaxRetentionSec=2week`).
-  Read with `journalctl -u skra`.
-- **file + logrotate:**
+### Contacts with an unreadable vCard
 
-```
-# /etc/logrotate.d/skra
-/var/log/skra/*.log {
-    daily
-    rotate 14
-    missingok
-    notifempty
-    compress
-    delaycompress
-    create 0640 skra skra
-    sharedscripts
-    postrotate
-        systemctl kill -s HUP skra.service 2>/dev/null || true
-    endscript
-}
+At startup Skrá may log this warning:
+
+```json
+{"level":"WARN","msg":"backfill found contacts with an unreadable vcard","backfill":"contact categories","contact_ids":[6]}
 ```
 
-> The `postrotate` SIGHUP assumes the app reopens its log on SIGHUP.
-> If it doesn't, use `copytruncate` and drop `postrotate` — but note `copytruncate` has a small line-loss race.
+The stored card of those contacts cannot be parsed.
+The app still starts, but the detail and edit pages of these contacts return an error, and a book's vCard export stops early at such a contact if it has a photo.
+Imports and edits refuse to store such a card, so only data written by an older build should be affected.
+To see which contacts they are, query a snapshot rather than the live file:
+
+```sh
+skra backup --out /tmp/skra-check.db
+sqlite3 /tmp/skra-check.db "SELECT id, full_name FROM contacts WHERE id IN (6)"
+```
+
+The snapshot contains personal data; delete it afterwards.
 
 ## Monitoring
 
 - External uptime monitor on `/healthz` (Uptime Kuma, UptimeRobot, or healthchecks.io).
 - **Backup dead-man's-switch:** the backup job pings a healthcheck URL on success; silence triggers an alert.
   This is the highest-value monitor — it catches the failure mode that loses data.
-- Optional Prometheus `/metrics`.
+- There is no metrics endpoint; use the proxy's metrics for traffic.
 
 Signals that matter most for this app:
 
 - **Disk space (#1)** — SQLite + photo BLOBs grow; alert at ~80%.
 - Backup freshness; DB/WAL size trend.
-- 5xx rate and p99 latency.
-- Spikes in failed logins and failed share-gate attempts (a brute-force signal).
+- 5xx rate and p99 latency, from the reverse proxy.
+- Spikes in `POST /login` requests at the proxy (a brute-force signal; the app does not log failed attempts).
 - CPU / memory (image processing spikes).
 
 Alerting can be as light as monit, cron + mail, or healthchecks.io built-ins.

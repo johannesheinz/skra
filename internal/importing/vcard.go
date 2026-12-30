@@ -44,7 +44,11 @@ func ParseVCards(data []byte) (records []Record, malformed int) {
 }
 
 func parseCard(block string) (Record, error) {
-	card, err := vcard.NewDecoder(strings.NewReader(block)).Decode()
+	modern, err := modernizeCard(block)
+	if err != nil {
+		return Record{}, err
+	}
+	card, err := vcard.NewDecoder(strings.NewReader(modern)).Decode()
 	if err != nil {
 		return Record{}, err
 	}
