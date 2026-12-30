@@ -1,9 +1,8 @@
 # Skrá — Architecture
 
-> **Origin note.** This began as the baseline plan written during the initialization phase — it fixed the decisions Skrá was first built against, and it remains the reference for the data model, security model, and rationale.
-> It is **not** a live status report: some designs and implementations have changed since, and the app has grown beyond the original scope.
-> For what the app does today see [`features.md`](features.md), for running it see [`operations.md`](operations.md), and for coding conventions see [`development.md`](development.md).
-> The non-negotiable constraints at the end remain the standing invariants and should still hold.
+This is the reference for how Skrá is built: the data model, the security model, and the reasons behind them.
+For what the app does see [`features.md`](features.md), for running it see [`operations.md`](operations.md), and for coding conventions see [`development.md`](development.md).
+The non-negotiable constraints at the end are standing invariants.
 
 A self-hosted application for storing, managing, and sharing/presenting contacts.
 
@@ -11,7 +10,7 @@ A self-hosted application for storing, managing, and sharing/presenting contacts
 
 ## Guiding spirit
 
-The decisions in this document all serve a small set of principles that still hold:
+The decisions in this document all serve a small set of principles:
 
 - **Self-hosted and self-contained.** One static, CGO-free Go binary plus one SQLite file — photos included.
   Assets are embedded and served locally; no CDNs, no external services, no background daemons.
@@ -23,26 +22,6 @@ The decisions in this document all serve a small set of principles that still ho
 - **Easy to operate.** Single-command run, environment-only config with no silent defaults, consistent `VACUUM INTO` backups, liveness/readiness endpoints, a non-root distroless image.
 - **Internationalization and accessibility as first-class concerns.** Locale-aware text, number, date, and address formatting; accessible names, keyboard focus management, and a high-contrast mode — verified by CI.
 - **A best-practices mindset overall.** Modern Go, tests and linters in CI, and supply-chain hygiene (SHA-pinned actions, vulnerability scanning, automated dependency updates).
-
-## Build history
-
-The app was built in roughly this order.
-It has since grown beyond the original scope; this is the sequence, not a live status report.
-
-1. **Skeleton** — static CGO-free binary; SQLite with the mandated pragmas and an embedded migration runner; chi router with structured logging, graceful shutdown, and a health check; `skra serve`.
-2. **Data & auth** — argon2id password hashing with lazy rehash; server-side sessions; CSRF on the auth forms;
-   the RBAC resolver with 404-not-403 semantics; a contact-photo endpoint with strong ETag and conditional GET; `skra create-admin` bootstrap.
-3. **Contacts** — the self-hosted, embedded asset foundation with a self-only CSP; address-book CRUD with per-book authorization;
-   contact list, detail, and CRUD via the hybrid write path (structured columns plus a regenerated `vcard_raw`); the photo ingest pipeline (orient, strip metadata, downscale, re-encode).
-4. **Presentation & export** — a permission-gated contact directory; vCard export (whole book or single contact, with embedded photos) and CSV export with formula-injection sanitization.
-5. **Public sharing** — share links for a book or contact in three modes, manager-only to create, with an HMAC-signed gate and failure throttling for the short-link mode; public `/s/{token}` serving that reuses the directory presentation.
-6. **User management** — admin account management, per-book membership management for managers, and self-service password change.
-7. **Import** — one vCard (.vcf) flow: choose an existing writable book or create a new one, upload, dry-run preview with configurable de-duplication, then a transactional commit; per-card failures are isolated and a per-row exclude overrides the duplicate action.
-8. **Backups & ops** — `skra backup` writing a consistent `VACUUM INTO` snapshot; an automatic startup snapshot before applying pending migrations; a `/readyz` DB-readiness endpoint.
-9. **Beyond the baseline** — multi-value contact fields that round-trip through `vcard_raw`; category tags and gender; related-contact links; selectable address-book colours; per-user theming (light/dark/system); a fully localized interface with locale-aware formatting;
-   an accessibility pass with an automatic and opt-in high-contrast mode and a CI invariant test; responsive and print stylesheets; an upcoming-birthdays dashboard; and a security/hardening pass.
-
----
 
 ## 1. Overview
 
@@ -64,9 +43,8 @@ Fixed top-level decisions:
 | Auth | Local accounts, **argon2id** hashing, server-side sessions, CSRF |
 | Access control | Global role (`admin`/`user`) + **per–address-book grants** (`viewer`/`manager`) |
 | External IDs | Random, unguessable `public_id` per externally referenced row |
-| CardDAV | **Deferred** to a later phase; schema is pre-shaped to make it cheap to add |
-| Font | **Space Grotesk** (Medium / 500) — assumed available |
-| Logo assets | `skra-lockup.svg`, `skra-icon.svg`, `skra-favicon.svg`, `skra-wordmark.svg` — assumed available |
+| CardDAV | **Not implemented**; the schema is shaped to make it cheap to add (§10) |
+| Font | **Space Grotesk**, self-hosted |
 
 Build the static binary with:
 
@@ -81,12 +59,13 @@ CGO_ENABLED=0 go build -o skra .
 - **Go** + **chi** router.
 - **`modernc.org/sqlite`** — pure-Go SQLite driver; this is the load-bearing choice that keeps the binary static and cross-compilable.
   Do not switch to a CGO driver.
-- **`html/template` + htmx**, CSS (Tailwind compiled at build time or plain CSS).
-  All templates, CSS, JS, and the font files embedded via `embed.FS`.
-- **`log/slog`** for structured logging (JSON in production).
+- **`html/template` + htmx 4**, with hand-written CSS and small plain-JS files; no build step.
+  All templates, CSS, JS, and font files are embedded via `embed.FS`.
+- **`log/slog`** for structured logging (JSON to stdout).
 - **argon2id** for password hashing.
 - Embedded SQL migrations run by a startup migration runner.
-- Suggested libraries: `emersion/go-vcard` for vCard parsing; a standard image library for the ingest pipeline.
+- **`emersion/go-vcard`** for reading and writing vCards.
+- The standard library's image packages plus **`golang.org/x/image`** for the photo pipeline; **`golang.org/x/text`** for locale matching, plurals, and number formatting.
 
 ---
 
@@ -109,7 +88,7 @@ PRAGMA synchronous = NORMAL;    -- safe and fast under WAL
 PRAGMA auto_vacuum = INCREMENTAL;
 ```
 
-Reclaim freed pages (e.g. after photo deletes) periodically with `PRAGMA incremental_vacuum;`.
+An hourly maintenance pass reclaims freed pages (e.g. after photo deletes) with `PRAGMA incremental_vacuum;`, and also prunes expired sessions and stale import uploads.
 
 ### Writer discipline
 
@@ -122,7 +101,7 @@ If the product ever pivots to true multi-tenant SaaS at scale, that is the point
 
 ## 4. Database schema
 
-Consolidated initial schema (`internal/db/migrations/0001_init.sql`).
+The initial schema (`internal/db/migrations/0001_init.sql`); later migrations are listed below it.
 Integer `id` columns are internal and never exposed; `public_id` columns are what appear in URLs and API responses.
 
 ```sql
@@ -214,16 +193,24 @@ CREATE TABLE sessions (
 CREATE INDEX idx_sessions_user ON sessions(user_id);
 ```
 
-Later additive migrations used by the current import and UI:
+Later migrations, all additive:
 
+- `import_uploads` (`0002`) — holds an uploaded file between the preview and the commit.
+- `users.preferences` (`0003`) — per-user UI preferences (appearance, locale, list settings) as JSON.
+- `contacts.birthday` (`0004`) — normalized `YYYY-MM-DD`, year `0000` when unknown, for the upcoming-birthdays query.
+- `contacts.given_name`, `family_name`, `postal_code`, `country` (`0005`) — sort keys for the contact list.
 - `import_uploads.created_book` (`0006`) — marks a book created for a staged import so cancel/stale cleanup can remove it while empty.
 - `contact_categories` (`0007`) — denormalized category rows (`contact_id`, `category`) for filtering and the distinct tag list without parsing every card.
 - `address_books.color` (`0008`) — the chosen palette index (`-1` keeps the legacy id-derived colour).
 
+Columns and rows derived from `vcard_raw` (`0004`, `0005`, `0007`) are filled for existing contacts by idempotent backfills at startup.
+A contact whose card cannot be parsed is skipped and logged by internal id; it never stops the server from starting.
+
 ### Contact storage model (hybrid)
 
 Each contact keeps **structured columns** (name, org, primary email/phone) for fast listing and search, **and** a canonical **`vcard_raw`** blob holding the full record (multiple emails/phones/addresses, vendor `X-` fields, etc.).
-Edits merge the modeled fields into the existing `vcard_raw` (`EncodeMerged`) and update the structured columns + `etag`, so properties Skrá does not model (`CATEGORIES`, `RELATED`, `X-…`) survive an edit.
+Edits merge the modeled fields into the existing `vcard_raw` (`EncodeMerged`) and update the structured columns + `etag`, so properties Skrá does not edit (`RELATED`, `X-…`) survive.
+Every card is read back before it is stored, because the vCard library can encode a card it cannot decode again; such a write fails instead of leaving an unreadable contact.
 Category rows in `contact_categories` are kept in sync on create, edit, and import.
 `uid`, `etag`, and `updated_at` exist from day one specifically so CardDAV can be added later without a migration.
 
@@ -283,9 +270,9 @@ Capabilities: public read-only links, a polished directory/presentation view, an
 
 | Mode | URL | Who may view | Protected by |
 |---|---|---|---|
-| `authenticated` | short token | logged-in users (optionally restricted to grants) | the user's session |
+| `authenticated` | short token | any logged-in user who has the link, regardless of book grants | the user's session |
 | `public_long` | **long** random token (≥160-bit) | anyone on the internet | the unguessable URL (capability URL) |
-| `gated_short` | short slug | anyone who passes a gate | a required PIN/password (or OTP) |
+| `gated_short` | short slug | anyone who passes a gate | a required PIN/password |
 
 Creation rules (enforced):
 - `gated_short` **must** have `secret_hash` set — reject creation otherwise (a short slug without a secret is guessable).
@@ -295,10 +282,10 @@ Creation rules (enforced):
 Verification flow:
 1. Look up by `token` (indexed; constant-time on the secret).
    Reject if revoked/expired/uses-exhausted.
-2. `authenticated` → require a valid session (and matching grant if configured).
+2. `authenticated` → require a valid session.
 3. `public_long` → serve anonymously.
-4. `gated_short` → show a gate; verify PIN/OTP (argon2id, constant-time); on success set a short-lived signed cookie scoped to that share.
-   Throttle failed attempts via `failed_count` (proxy rate limiting is too coarse to stop slow per-link guessing).
+4. `gated_short` → show a gate; verify the PIN (argon2id, constant-time); on success set a signed cookie scoped to that share, valid for one hour.
+   Failed attempts are counted in `failed_count`, and ten of them lock the link (proxy rate limiting is too coarse to stop slow per-link guessing).
 
 Presentation view: a single shared template powers both the authenticated browse and the public share, with edit controls toggled by permission.
 
@@ -311,8 +298,9 @@ Configure the proxy to omit path/query logging for share routes (`/s/*`), keep s
 
 ### Formats
 
-- **vCard (.vcf)** — current: versions 2.1 / 3.0 / 4.0; files may contain many concatenated cards.
-- **CSV and LDIF** — planned, not implemented yet.
+- **vCard (.vcf)** is the only import format; a file may contain many concatenated cards.
+  Cards are converted to vCard 4.0 on import.
+- CSV import is a backlog item (see [`ideas.md`](ideas.md)).
 
 ### Pipeline
 
@@ -351,7 +339,8 @@ The preview shows both the matched key and the matched contact/row name.
 
 ### Encoding and robustness
 
-- Handle UTF-8 + BOM, Latin-1, and quoted-printable (vCard 2.1).
+- Input is read as UTF-8, with or without a BOM. Latin-1 and quoted-printable (vCard 2.1) text is not decoded (see [`ideas.md`](ideas.md)).
+- A card that would not survive being stored and read again is rejected as malformed.
 - Import targets a chosen address book; write access is enforced per book.
 - One bad card never aborts the batch; the commit is all-or-nothing.
 
@@ -365,10 +354,12 @@ Single source of truth: photo bytes live in `contact_photos` as BLOBs.
 
 1. Decode and fix orientation from EXIF.
 2. **Strip all metadata** (size reduction and removes GPS/PII).
-3. Downscale to a cap (e.g. 512×512 avatar; optional 1024 master).
-4. Re-encode at quality ~80.
+3. Downscale so the longest edge is at most 512 px.
+4. Re-encode as JPEG at quality 80.
 
-This is what keeps BLOB storage small; never store originals.
+The upload is capped at 10 MiB, and the declared dimensions are checked before decoding (40 megapixels at most), so a small file cannot force a huge allocation.
+
+This keeps BLOB storage small; originals are never stored.
 
 ### Format
 
@@ -380,19 +371,17 @@ JPEG serves directly to the browser *and* embeds directly into a vCard `PHOTO` o
 
 - Serve bytes with correct `Content-Type`, a strong `ETag` (`contact_photos.etag`), and `Cache-Control`; honor `If-None-Match` → `304`.
 - `contacts.has_photo` lets list/detail views avoid joining the photo table.
-- Optional small thumbnail column for large list views.
 - Export: embed the master as base64 in vCard `PHOTO`. **Do not double-store** — the bytes live once in `contact_photos`; the `PHOTO` line is synthesized on export.
 
-### HEIC caveat
+### Accepted uploads
 
-iPhone HEIC decoding generally needs libheif via CGO, which conflicts with the CGO-free binary.
-Decide deliberately: either reject HEIC with a clear message, or shell out to an optional external converter if present.
+JPEG and PNG.
+HEIC (the iPhone default) is rejected: decoding it generally needs libheif via CGO, which conflicts with the CGO-free binary.
 
 ---
 
-## 10. CardDAV (deferred)
+## 10. CardDAV (not implemented)
 
-Not in the initial scope.
 The schema is already shaped for it: stable `uid`, per-contact `etag`, `updated_at`, and canonical `vcard_raw`.
 When added, each address book becomes a CardDAV collection and the implementation adds the WebDAV verbs (`PROPFIND`, `REPORT`, `GET`, `PUT`, `DELETE`) plus a sync-token over the existing data.
 Native clients (Thunderbird, iOS/macOS Contacts, DAVx⁵) then sync directly.
@@ -406,7 +395,7 @@ The app binds internally and is told its external identity through `SKRA_*` envi
 
 The security-relevant rules:
 - All generated absolute URLs use `SKRA_EXTERNAL_URL`, never the internal `host:port`.
-- **Drive the `Secure` cookie flag (and cookie domain) from `SKRA_EXTERNAL_URL`/`SKRA_COOKIE_SECURE`, not the internal HTTP connection.** The app sees plain HTTP internally; naive code would set non-`Secure` cookies on an HTTPS site.
+- **The `Secure` cookie flag comes from `SKRA_COOKIE_SECURE`, never from the internal HTTP connection.** The app sees plain HTTP internally; naive code would set non-`Secure` cookies on an HTTPS site.
 - Division of responsibility — Proxy: TLS, coarse rate limiting, HSTS.
   App: authorization, CSP, `Referrer-Policy`, per-share throttling, secure-cookie flags, and the `/s/*` log-hygiene guidance.
 
@@ -435,39 +424,18 @@ Import is a web flow (`/import`), not a CLI command.
 ## 14. Branding & assets
 
 - Display name **Skrá**; ASCII `skra` for binary, repo, module path, config keys, URLs.
-- UI/wordmark font: **Space Grotesk** (Medium / 500) — self-host the WOFF2 files (served by the binary) for UI text.
-- Logo files (provided, monochrome, `currentColor`, theme-adaptive):
+- UI font: **Space Grotesk** (Regular, Medium, Bold), self-hosted as WOFF2 files.
+- Logo files (monochrome, `currentColor`, theme-adaptive), in `internal/web/static/img/`:
   - `skra-lockup.svg` — primary horizontal logo (icon + wordmark; wordmark is outlined, no font dependency).
   - `skra-icon.svg` — contact-card icon with a waving avatar (the wave is the wordmark's acute accent).
   - `skra-favicon.svg` — rounded square + waving figure only.
   - `skra-wordmark.svg` — outlined wordmark alone.
-- For crisp 16px rendering, a solid-square favicon variant may be added later.
 
 ---
 
-## 15. Suggested project layout
+## 15. Project layout
 
-```
-skra/
-├── main.go
-├── go.mod
-├── Dockerfile
-└── internal/
-    ├── config/        # env loading; SKRA_* keys
-    ├── db/
-    │   ├── db.go      # open, pragmas, auto_vacuum on fresh DB, run migrations, write serialization
-    │   └── migrations/0001_init.sql   # embedded
-    ├── models/        # users, address books, contacts, photos, share links
-    ├── auth/          # argon2id, sessions, login middleware, CSRF
-    ├── rbac/          # can(user, book, action); role/grant middleware
-    ├── importing/     # vCard parser, de-duplication spec/analysis
-    ├── images/        # ingest pipeline (orient, strip, downscale, re-encode), serving
-    ├── sharing/       # token generation, modes, gate
-    └── web/
-        ├── handlers/
-        ├── templates/ # embedded html/template
-        └── static/    # embedded CSS/JS/htmx + fonts
-```
+The package overview is in the [README](../README.md#project-layout).
 
 ---
 
@@ -479,6 +447,6 @@ skra/
 4. Only `public_id` is ever exposed externally.
 5. `gated_short` share links require a secret; `public_long` tokens must be high-entropy.
 6. Never log share tokens or PII; never put PII in URLs.
-7. Secure-cookie flag and absolute URLs derive from `SKRA_EXTERNAL_URL`, not the internal connection.
+7. The secure-cookie flag and absolute URLs derive from `SKRA_COOKIE_SECURE` and `SKRA_EXTERNAL_URL`, not the internal connection.
 8. Backups via `VACUUM INTO` (never naive copy); encrypt before offsite.
 9. Preserve `vcard_raw`, `uid`, `etag`, `updated_at` — they are the CardDAV on-ramp.

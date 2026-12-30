@@ -1,10 +1,10 @@
 ---
 name: release
-description: Cut a Skrá release — bump const Version in main.go, commit, and tag vX.Y.Z for minor releases (tags trigger the Docker build in CI).
+description: Cut a Skrá release — bump const Version in main.go, commit, and tag vX.Y.Z for minor releases (a tag makes CI publish the Docker image and a GitHub Release with binaries).
 disable-model-invocation: true
 ---
 
-Release convention: patch bumps are committed untagged; minor bumps get an annotated tag `vX.Y.Z`, and pushing the tag makes CI build and publish the Docker image.
+Release convention: patch bumps are committed untagged; minor bumps get an annotated tag `vX.Y.Z`, and pushing the tag makes CI publish the Docker image and a GitHub Release with the Linux and macOS binaries.
 
 ## Steps
 
@@ -16,6 +16,6 @@ Release convention: patch bumps are committed untagged; minor bumps get an annot
 3. **Bump.** Edit `const Version` in `main.go` to the new `X.Y.Z` (minor bump resets patch to 0).
 4. **Commit.** Message style matches history, e.g. `Release X.Y.Z: <one-line summary>`.
 5. **Tag (minor only).** `git tag -a vX.Y.Z -m "Release X.Y.Z"`.
-6. **Confirm, then push.** Show the user the commit, the tag (if any), and what pushing will trigger (tag push → Docker image build). Push only after explicit confirmation: `git push` and, for minor releases, `git push origin vX.Y.Z`.
+6. **Confirm, then push.** Show the user the commit, the tag (if any), and what pushing will trigger (tag push → Docker image and GitHub Release). Push only after explicit confirmation: `git push` and, for minor releases, `git push origin vX.Y.Z`.
 
 Never push without confirmation, and never tag a patch release.

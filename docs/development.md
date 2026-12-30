@@ -31,9 +31,15 @@ These complement the architecture rules in [`architecture.md`](architecture.md) 
   No Tailwind and no Node/npm build step — a build-time dependency tree is itself a supply-chain surface we choose to avoid.
 - **Stylesheet is an external embedded `.css` file,** not inline `<style>`, so CSP stays `style-src 'self'` without `'unsafe-inline'`.
 - **Fonts: self-hosted Space Grotesk (OFL), WOFF2, subset and committed pre-built** (no font tooling in the build).
-  Single weight unless more is genuinely needed; `font-display: swap` with a system-font fallback stack.
-- **htmx is self-hosted** (embedded), never loaded from a CDN.
-- Assets get content-hashed filenames and long immutable cache headers.
+  Three weights ship (Regular, Medium, Bold); add more only if genuinely needed. `font-display: swap` with a system-font fallback stack.
+- **htmx 4 is self-hosted** (embedded), never loaded from a CDN. Its behaviour is set once, in the `htmx-config` meta tag in `base.html`:
+  - `"history":"reload"` — handlers answer htmx requests with fragments, so back/forward has to load the full page.
+  - `"noSwap"` includes `4xx` and `5xx` — error responses are plain text and must not replace page content.
+- **A URL that serves both a page and a fragment** decides with `wantsFragment(w, r)`, which also sends `Vary: HX-Request`.
+  Without that header the browser can show a cached fragment as the whole page.
+- **Live forms use `hx-sync="this:replace"`,** so a newer request replaces the one in flight.
+- **Listen for `htmx:after:swap` on `document.body`** and read the swapped element from `e.detail.ctx.target`; the event itself fires on the element that triggered the request.
+- Asset URLs carry a content hash (`?v=<hash>`) and get long immutable cache headers.
 - **Responsive by default — it has to look good and be usable on a mobile phone.** Every page must be comfortable on a small touch screen, not merely not-broken:
   no horizontal page scroll (wide content like tables scrolls inside its own container), tap targets are finger-sized on coarse pointers, inputs use `font-size: 16px` so iOS does not zoom, and the nav collapses gracefully.
   Breakpoints are plain token-driven `@media` rules — no framework.
@@ -95,8 +101,11 @@ Templates are parsed once per locale with locale-bound funcs, so just call them:
 | `tn "key" n` | plural (picks form, substitutes `{n}`) | `{{tn "contacts.count" .ContactCount}}` |
 | `num n` | locale-grouped integer | `{{num .Total}}` |
 | `monthday m d` | month+day, no year | `{{monthday .Month .Day}}` |
-| `isodate s` | format a stored `YYYY-MM-DD` | `{{isodate .Details.Birthday}}` |
+| `isodate s` | format a stored `YYYY-MM-DD` | `{{isodate "2026-01-31"}}` |
+| `birthday s` | format a birthday, with or without a year | `{{birthday .Details.Birthday}}` |
 | `typelabel s` | translate a home/work/… tag | `{{typelabel .Type}}` |
+| `genderlabel s` | translate a vCard gender code | `{{genderlabel .Details.Gender}}` |
+| `relationlabel s` | translate a relation type | `{{relationlabel .Type}}` |
 | `postalBeforeCity` | address line order | `{{if postalBeforeCity}}…{{end}}` |
 
 Dynamic keys are fine: `{{t (printf "sort.%s" .Key)}}`.
@@ -111,7 +120,7 @@ h.renderAccount(w, r, http.StatusUnprocessableEntity,
 ```
 
 Never pass an English literal into template data.
-The locale is resolved once by the `ResolveLocale` middleware (saved `UIPreferences.Locale` wins, else `Accept-Language`) and stored on the context; `render` reads it to set `<html lang>`/`dir` and to select the localized template set.
+The locale is resolved once by the `ResolveLocale` middleware (saved `UIPreferences.Locale` wins, else `Accept-Language`) and stored on the context; `render` reads it to set `<html lang>` and to select the localized template set.
 `RenderFragment` takes the locale code from `i18n.FromContext`.
 
 ### Adding a UI string
@@ -143,14 +152,15 @@ Commit the version bump as part of the change it describes; do not tag every pat
 
 **Cutting a release.**
 
-1. Bump `Version` in `main.go` and commit.
-2. Tag it: `git tag -a vX.Y.Z -m "Skrá X.Y.Z"`.
+1. Bump `Version` in `main.go` and merge that to `main`.
+2. Tag the merged commit: `git tag -a vX.Y.Z -m "Skrá X.Y.Z"`.
 3. Push the tag: `git push origin vX.Y.Z` (or `git push --tags`).
 
 **What a `v*` tag triggers** (`.github/workflows/ci.yml`, fully automated — no manual GitHub Release step):
 
 - `test` runs (fmt, vet, golangci-lint, race tests + real coverage, govulncheck, build).
 - `docker` builds and pushes the image to GHCR, tagged `X.Y.Z`, `X.Y`, `latest`, and `sha-…`.
+  Every push to `main` also updates `latest`, so that tag is not limited to releases.
 - `release` cross-compiles static CGO-free binaries (linux/darwin × amd64/arm64), writes `SHA256SUMS`, and publishes a GitHub Release whose notes lead with the matching `docker pull` command.
 
 Preconditions: the tag must match `v*`, the `test` and `docker` jobs must pass, and the workflow must exist **at the tagged commit** (tagging an older commit won't run the current release job).

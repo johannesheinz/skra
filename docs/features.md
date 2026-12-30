@@ -34,17 +34,23 @@ The colour tints the book card, the dashboard’s birthday/recent cards, and sea
 A contact holds rich, multi-value details: given and family name, any number of typed emails, phones, and postal addresses, links, organization, title, a birthday, gender, category tags, and a note, plus a photo.
 
 - **Adding and editing:** multi-value fields use repeatable rows — a round **+** button adds a row, and each row has a remove control.
-  Uploading a photo runs it through the image pipeline automatically (orientation fixed, metadata stripped, downscaled).
+  Photos can be JPEG or PNG, up to 10 MiB; orientation is fixed, metadata stripped, and the image downscaled automatically.
+  HEIC is not supported, so convert iPhone photos first.
 - **Birthdays:** tick **no year** to record a month and day without a year (the year field disappears); untick it to bring the year back.
 - **Category tags** are free-form labels edited as a comma-separated list and shown as pills on the contact.
   The book page lists every tag in use as filter chips (sorted alphabetically); selecting several matches contacts carrying **any** of them.
 - **Relations** from imported vCards (spouse, child, parent, …) are displayed on the contact page; a relation whose target contact is in the same book links to it.
-- **The list view** offers a search box (substring match over name, organization, email, and phone), the category filter, sorting (first name, last name, age, or postal code + country) with an ascending/descending toggle, and a choice of page size — including "all".
+- **The list view** offers a search box (substring match over name, organization, and the primary email and phone), the category filter, sorting (first name, last name, age, or postal code + country) with an ascending/descending toggle, and a choice of page size — including "all".
   Your sort and page-size choices are saved and applied automatically.
 
 ## Landing page
 
-The dashboard shows two things across the books you can see: the **upcoming birthdays** (the next few, with the age each person turns when the birth year is known) and the most **recently added contacts**.
+The dashboard covers all the books you can see:
+
+- a **search box** that finds contacts across books as you type, next to the total number of contacts and books;
+- your **address books** with their contact counts, and a shortcut to create one;
+- the **upcoming birthdays** (the next five, with the age each person turns when the birth year is known);
+- the most **recently added contacts**.
 
 ## Sharing
 
@@ -52,7 +58,7 @@ A manager can share a whole book or a single contact through a link, in one of t
 
 - **Authenticated** — only signed-in users can view it.
 - **Public link** — anyone with the link can view it; the link is an unguessable capability URL.
-- **PIN-gated link** — anyone can open it after entering the correct PIN; failed attempts are throttled.
+- **PIN-gated link** — anyone can open it after entering the correct PIN; after 10 wrong attempts the link locks for good and has to be replaced with a new one.
 
 Every link supports an expiry, a maximum number of uses, and revocation.
 Shared pages are read-only, are marked `noindex`, and load no third-party resources.
@@ -62,7 +68,8 @@ Shared pages are read-only, are marked `noindex`, and load no third-party resour
 - **Import (vCard `.vcf`):** one flow at `/import` — choose an existing writable book or create a new one, upload, review a dry-run preview, then commit.
   The preview can match duplicates on **UID**, **email** (Gmail dots/`+tags` always folded), **phone** (digits only), and **name + birthday** (month/day; year ignored); any selected key counts (OR).
   Duplicates can be skipped, imported as new, or merged into the existing contact (union emails/phones/addresses/categories, fill blanks, keep the stored photo and UID). A per-row **Exclude** checkbox keeps a single row as new while the remaining duplicates follow the chosen action.
-  One bad card never aborts the batch; cancel removes a newly created empty book.
+  One bad card never aborts the batch: malformed cards are counted and left out. Cancel removes a newly created empty book.
+  Files must be UTF-8; vCard 2.1 files with quoted-printable text or Latin-1 files import, but accented characters come out garbled.
   Requires write access on the target book.
 - **Export:** a whole book or a single contact as vCard (photos embedded), or a whole book as CSV (sanitized against spreadsheet formula injection).
 
