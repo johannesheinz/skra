@@ -113,7 +113,7 @@ func TestBackfillSortKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := models.BackfillSortKeys(ctx, d)
+	n, _, err := models.BackfillSortKeys(ctx, d)
 	if err != nil || n != 1 {
 		t.Fatalf("BackfillSortKeys = (%d,%v), want (1,nil)", n, err)
 	}
@@ -127,7 +127,7 @@ func TestBackfillSortKeys(t *testing.T) {
 		t.Errorf("backfilled = %q/%q/%q/%q", given, family, postal, country)
 	}
 	// Idempotent second run.
-	if n, err := models.BackfillSortKeys(ctx, d); err != nil || n != 0 {
+	if n, _, err := models.BackfillSortKeys(ctx, d); err != nil || n != 0 {
 		t.Errorf("second backfill = (%d,%v), want (0,nil)", n, err)
 	}
 }

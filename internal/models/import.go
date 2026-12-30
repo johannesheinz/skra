@@ -165,12 +165,11 @@ func insertPreparedContact(ctx context.Context, tx *sql.Tx, addressBookID int64,
 		hasPhoto = 1
 	}
 	// Derive the denormalized sort keys and categories from the canonical card so imported contacts sort and filter correctly immediately (not only after a restart's backfill).
-	var given, family, postal, country string
-	var categories []string
-	if details, err := vcardio.Parse(rec.VCardRaw); err == nil {
-		given, family, postal, country = sortKeysFromDetails(details)
-		categories = details.Categories
+	details, err := vcardio.Parse(rec.VCardRaw)
+	if err != nil {
+		return fmt.Errorf("parse prepared vcard: %w", err)
 	}
+	given, family, postal, country := sortKeysFromDetails(details)
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO contacts
 		   (public_id, address_book_id, full_name, org, primary_email, primary_phone, has_photo, vcard_raw, uid, etag,
@@ -194,7 +193,7 @@ func insertPreparedContact(ctx context.Context, tx *sql.Tx, addressBookID int64,
 			return fmt.Errorf("insert photo: %w", err)
 		}
 	}
-	return insertContactCategories(ctx, tx, contactID, categories)
+	return insertContactCategories(ctx, tx, contactID, details.Categories)
 }
 
 func updatePreparedContact(ctx context.Context, tx *sql.Tx, up PreparedUpdate) error {

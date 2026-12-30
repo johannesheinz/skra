@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/johannesheinz/skra/internal/db"
 	"github.com/johannesheinz/skra/internal/models"
 	"github.com/johannesheinz/skra/internal/testutil"
 )
@@ -169,11 +170,54 @@ func TestContactCategoriesFilterAndBackfill(t *testing.T) {
 		 VALUES ('legacy-pid', ?, 'Legacy Card', ?, 'legacy', 'e')`, book.ID, raw); err != nil {
 		t.Fatalf("seed legacy: %v", err)
 	}
-	if n, err := models.BackfillContactCategories(ctx, d); err != nil || n != 1 {
+	if n, _, err := models.BackfillContactCategories(ctx, d); err != nil || n != 1 {
 		t.Fatalf("BackfillContactCategories = %d, %v; want 1", n, err)
 	}
 	if got := count("Legacy"); got != 1 {
 		t.Errorf("Legacy = %d, want 1", got)
+	}
+}
+
+func TestBackfillsReportUnreadableVCards(t *testing.T) {
+	d := testutil.NewDB(t)
+	ctx := context.Background()
+	owner, _ := models.CreateUser(ctx, d, "o", "o@example.com", "h", models.RoleUser)
+	book, _ := models.CreateAddressBook(ctx, d, owner.ID, "Book", "")
+	broken, _ := models.CreateContact(ctx, d, book.ID, models.ContactInput{FullName: "Broken"})
+	healthy, _ := models.CreateContact(ctx, d, book.ID, models.ContactInput{FullName: "Healthy", Categories: []string{"Work"}})
+
+	const unreadableVCard = "BEGIN:VCARD\r\nVERSION:4.0\r\n.END:foo\r\nCATEGORIES:Work\r\nFN:Broken\r\nEND:VCARD\r\n"
+	for _, stmt := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE contacts SET vcard_raw = ? WHERE id = ?`, []any{unreadableVCard, broken.ID}},
+		{`UPDATE contacts SET birthday = NULL, family_name = NULL`, nil},
+		{`DELETE FROM contact_categories`, nil},
+	} {
+		if _, err := d.ExecWrite(ctx, stmt.query, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		run         func(context.Context, *db.DB) (int, []int64, error)
+		wantUpdated int
+	}{
+		"birthdays":  {models.BackfillBirthdays, 2},
+		"sort keys":  {models.BackfillSortKeys, 2},
+		"categories": {models.BackfillContactCategories, 1},
+	} {
+		updated, unreadable, err := tc.run(ctx, d)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if updated != tc.wantUpdated || len(unreadable) != 1 || unreadable[0] != broken.ID {
+			t.Errorf("%s = %d updated, unreadable %v; want %d, [%d]", name, updated, unreadable, tc.wantUpdated, broken.ID)
+		}
+	}
+	if _, total, err := models.ListContactsFiltered(ctx, d, book.ID, "", "", false, []string{"Work"}, 50, 0); err != nil || total != 1 {
+		t.Errorf("Work = %d, %v; want only contact %d", total, err, healthy.ID)
 	}
 }
 

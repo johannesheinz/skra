@@ -99,6 +99,10 @@ func parseCard(block string) (Record, error) {
 		return Record{}, err
 	}
 	rec.CanonicalRaw = buf.String()
+	// The codec can encode a card it cannot read back (e.g. a stray "..END:x" line becomes ".END:x"); storing one would leave an unreadable contact.
+	if _, err := vcard.NewDecoder(strings.NewReader(rec.CanonicalRaw)).Decode(); err != nil {
+		return Record{}, fmt.Errorf("importing: card does not survive re-encoding: %w", err)
+	}
 	return rec, nil
 }
 

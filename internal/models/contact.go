@@ -575,11 +575,11 @@ func occurrenceYear(now time.Time, month, day int) int {
 // BackfillBirthdays populates the birthday column for contacts that predate the column (birthday IS NULL) by parsing their stored vCard.
 // Rows without a BDAY get an empty string so they are not rescanned.
 // It is idempotent and cheap on subsequent runs (the NULL filter matches nothing), so it is safe to call on every startup.
-// Returns the number of rows updated.
-func BackfillBirthdays(ctx context.Context, d *db.DB) (int, error) {
+// A contact whose stored vCard does not parse is treated as having no birthday and its id is returned in unreadable, so one bad card cannot block startup.
+func BackfillBirthdays(ctx context.Context, d *db.DB) (updated int, unreadable []int64, err error) {
 	rows, err := d.QueryContext(ctx, `SELECT id, vcard_raw FROM contacts WHERE birthday IS NULL`)
 	if err != nil {
-		return 0, fmt.Errorf("models: backfill birthdays scan: %w", err)
+		return 0, nil, fmt.Errorf("models: backfill birthdays scan: %w", err)
 	}
 	type pending struct {
 		id       int64
@@ -593,36 +593,35 @@ func BackfillBirthdays(ctx context.Context, d *db.DB) (int, error) {
 		)
 		if err := rows.Scan(&id, &vcardRaw); err != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("models: backfill birthdays row: %w", err)
+			return 0, nil, fmt.Errorf("models: backfill birthdays row: %w", err)
 		}
 		details, err := vcardio.Parse(vcardRaw)
 		if err != nil {
-			_ = rows.Close()
-			return 0, fmt.Errorf("models: backfill parse contact %d: %w", id, err)
+			unreadable = append(unreadable, id)
 		}
 		todo = append(todo, pending{id: id, birthday: NormalizeBirthday(details.Birthday)})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, fmt.Errorf("models: backfill iterate: %w", err)
+		return 0, nil, fmt.Errorf("models: backfill iterate: %w", err)
 	}
 	_ = rows.Close()
 
 	for _, p := range todo {
 		if _, err := d.ExecWrite(ctx, `UPDATE contacts SET birthday = ? WHERE id = ?`, p.birthday, p.id); err != nil {
-			return 0, fmt.Errorf("models: backfill update contact %d: %w", p.id, err)
+			return 0, nil, fmt.Errorf("models: backfill update contact %d: %w", p.id, err)
 		}
 	}
-	return len(todo), nil
+	return len(todo), unreadable, nil
 }
 
 // BackfillSortKeys populates the denormalized list sort columns (given_name, family_name, postal_code, country) for contacts that predate them (family_name IS NULL) by parsing their stored vCard.
 // Like BackfillBirthdays it is idempotent — the NULL filter matches nothing once every row has been visited — so it is safe to call on every startup.
-// Returns the rows updated.
-func BackfillSortKeys(ctx context.Context, d *db.DB) (int, error) {
+// Unparseable cards get empty sort keys and are reported in unreadable.
+func BackfillSortKeys(ctx context.Context, d *db.DB) (updated int, unreadable []int64, err error) {
 	rows, err := d.QueryContext(ctx, `SELECT id, vcard_raw FROM contacts WHERE family_name IS NULL`)
 	if err != nil {
-		return 0, fmt.Errorf("models: backfill sort keys scan: %w", err)
+		return 0, nil, fmt.Errorf("models: backfill sort keys scan: %w", err)
 	}
 	type pending struct {
 		id                             int64
@@ -636,19 +635,18 @@ func BackfillSortKeys(ctx context.Context, d *db.DB) (int, error) {
 		)
 		if err := rows.Scan(&id, &vcardRaw); err != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("models: backfill sort keys row: %w", err)
+			return 0, nil, fmt.Errorf("models: backfill sort keys row: %w", err)
 		}
 		details, err := vcardio.Parse(vcardRaw)
 		if err != nil {
-			_ = rows.Close()
-			return 0, fmt.Errorf("models: backfill sort keys parse contact %d: %w", id, err)
+			unreadable = append(unreadable, id)
 		}
 		g, f, p, c := sortKeysFromDetails(details)
 		todo = append(todo, pending{id: id, given: g, family: f, postal: p, country: c})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, fmt.Errorf("models: backfill sort keys iterate: %w", err)
+		return 0, nil, fmt.Errorf("models: backfill sort keys iterate: %w", err)
 	}
 	_ = rows.Close()
 
@@ -656,21 +654,22 @@ func BackfillSortKeys(ctx context.Context, d *db.DB) (int, error) {
 		if _, err := d.ExecWrite(ctx,
 			`UPDATE contacts SET given_name = ?, family_name = ?, postal_code = ?, country = ? WHERE id = ?`,
 			p.given, p.family, p.postal, p.country, p.id); err != nil {
-			return 0, fmt.Errorf("models: backfill sort keys update contact %d: %w", p.id, err)
+			return 0, nil, fmt.Errorf("models: backfill sort keys update contact %d: %w", p.id, err)
 		}
 	}
-	return len(todo), nil
+	return len(todo), unreadable, nil
 }
 
 // BackfillContactCategories populates contact_categories for cards that carry
 // CATEGORIES but predate the denormalized table. It is idempotent.
-func BackfillContactCategories(ctx context.Context, d *db.DB) (int, error) {
+// Unparseable cards are skipped and reported in unreadable.
+func BackfillContactCategories(ctx context.Context, d *db.DB) (updated int, unreadable []int64, err error) {
 	rows, err := d.QueryContext(ctx,
 		`SELECT id, vcard_raw FROM contacts
 		 WHERE vcard_raw LIKE '%CATEGORIES:%'
 		   AND id NOT IN (SELECT contact_id FROM contact_categories)`)
 	if err != nil {
-		return 0, fmt.Errorf("models: backfill categories scan: %w", err)
+		return 0, nil, fmt.Errorf("models: backfill categories scan: %w", err)
 	}
 	type pending struct {
 		id         int64
@@ -684,12 +683,12 @@ func BackfillContactCategories(ctx context.Context, d *db.DB) (int, error) {
 		)
 		if err := rows.Scan(&id, &vcardRaw); err != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("models: backfill categories row: %w", err)
+			return 0, nil, fmt.Errorf("models: backfill categories row: %w", err)
 		}
 		details, err := vcardio.Parse(vcardRaw)
 		if err != nil {
-			_ = rows.Close()
-			return 0, fmt.Errorf("models: backfill categories parse contact %d: %w", id, err)
+			unreadable = append(unreadable, id)
+			continue
 		}
 		if len(details.Categories) > 0 {
 			todo = append(todo, pending{id: id, categories: details.Categories})
@@ -697,7 +696,7 @@ func BackfillContactCategories(ctx context.Context, d *db.DB) (int, error) {
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, fmt.Errorf("models: backfill categories iterate: %w", err)
+		return 0, nil, fmt.Errorf("models: backfill categories iterate: %w", err)
 	}
 	_ = rows.Close()
 
@@ -710,9 +709,9 @@ func BackfillContactCategories(ctx context.Context, d *db.DB) (int, error) {
 		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("models: backfill categories: %w", err)
+		return 0, nil, fmt.Errorf("models: backfill categories: %w", err)
 	}
-	return len(todo), nil
+	return len(todo), unreadable, nil
 }
 
 // GetContactByID resolves a contact by its internal id.

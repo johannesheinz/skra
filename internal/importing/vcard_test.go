@@ -42,6 +42,14 @@ func TestParseVCardsIsolatesMalformed(t *testing.T) {
 	}
 }
 
+func TestParseVCardsRejectsCardThatCannotBeReadBack(t *testing.T) {
+	input := twoCards + "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Broken Card\r\nCATEGORIES:Work\r\n..END:foo\r\nEND:VCARD\r\n"
+	recs, malformed := ParseVCards([]byte(input))
+	if len(recs) != 2 || malformed != 1 {
+		t.Errorf("got %d records, %d malformed; want 2 and 1", len(recs), malformed)
+	}
+}
+
 func TestParseVCardsStripsBOMAndPhoto(t *testing.T) {
 	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xD9}
 	b64 := base64.StdEncoding.EncodeToString(jpeg)
