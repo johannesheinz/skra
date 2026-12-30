@@ -339,7 +339,8 @@ The preview shows both the matched key and the matched contact/row name.
 
 ### Encoding and robustness
 
-- Input is read as UTF-8, with or without a BOM. Latin-1 and quoted-printable (vCard 2.1) text is not decoded (see [`ideas.md`](ideas.md)).
+- vCard 2.1 notation is rewritten before parsing: quoted-printable text, `CHARSET` parameters, and types without a name (`TEL;CELL:`).
+- Text without a declared charset is read as UTF-8, or as Windows-1252 where it is not valid UTF-8. Text that does not match its declared charset makes the card malformed.
 - A card that would not survive being stored and read again is rejected as malformed.
 - Import targets a chosen address book; write access is enforced per book.
 - One bad card never aborts the batch; the commit is all-or-nothing.

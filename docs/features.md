@@ -69,7 +69,7 @@ Shared pages are read-only, are marked `noindex`, and load no third-party resour
   The preview can match duplicates on **UID**, **email** (Gmail dots/`+tags` always folded), **phone** (digits only), and **name + birthday** (month/day; year ignored); any selected key counts (OR).
   Duplicates can be skipped, imported as new, or merged into the existing contact (union emails/phones/addresses/categories, fill blanks, keep the stored photo and UID). A per-row **Exclude** checkbox keeps a single row as new while the remaining duplicates follow the chosen action.
   One bad card never aborts the batch: malformed cards are counted and left out. Cancel removes a newly created empty book.
-  Files must be UTF-8; vCard 2.1 files with quoted-printable text or Latin-1 files import, but accented characters come out garbled.
+  Files from older address books work too (vCard 2.1, quoted-printable text, Latin-1); a card whose text cannot be decoded counts as malformed.
   Requires write access on the target book.
 - **Export:** a whole book or a single contact as vCard (photos embedded), or a whole book as CSV (sanitized against spreadsheet formula injection).
 

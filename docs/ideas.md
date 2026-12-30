@@ -357,21 +357,3 @@ Shape:
   The commit already identifies rows by their stable parsed index, so the request can carry `action:<index>` values alongside the dedupe spec.
 
 Effort/risk: low for per-row actions and match-all (request parsing + preview controls); medium for phone normalisation, because it introduces a region setting and must not silently guess. All are additive and keep the one-table, `vcard_raw`-backed model.
-
----
-
-## 10. Legacy vCard encodings
-
-Import reads UTF-8 (with or without a BOM) and does not convert anything else.
-Two kinds of older files are therefore accepted but stored garbled:
-
-- **Quoted-printable** (vCard 2.1): `FN;ENCODING=QUOTED-PRINTABLE:J=C3=B6rg` becomes a contact named `J=C3=B6rg`.
-- **Latin-1 / Windows-1252:** the raw bytes are stored as they are, which is not valid UTF-8.
-
-Shape:
-
-- Decode quoted-printable values according to their `ENCODING` and `CHARSET` parameters, including soft line breaks, and drop both parameters from the stored 4.0 card.
-- When a file is not valid UTF-8, decode it as Windows-1252 before parsing, and say so in the preview.
-- Until then, at least reject or flag affected cards in the preview rather than importing them silently.
-
-Effort/risk: low–medium — contained in `internal/importing`, no schema change.
