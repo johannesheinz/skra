@@ -85,14 +85,14 @@ func TestHandlerConditionalGet(t *testing.T) {
 
 	// First fetch to learn the ETag.
 	first := httptest.NewRecorder()
-	h.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/static/js/htmx-v2.0.9.min.js", nil))
+	h.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/static/js/htmx-v4.0.2.min.js", nil))
 	etag := first.Header().Get("ETag")
 	if etag == "" {
 		t.Fatal("no ETag on first fetch")
 	}
 
 	// Conditional fetch with matching ETag → 304.
-	condReq := httptest.NewRequest(http.MethodGet, "/static/js/htmx-v2.0.9.min.js", nil)
+	condReq := httptest.NewRequest(http.MethodGet, "/static/js/htmx-v4.0.2.min.js", nil)
 	condReq.Header.Set("If-None-Match", etag)
 	condRec := httptest.NewRecorder()
 	h.ServeHTTP(condRec, condReq)

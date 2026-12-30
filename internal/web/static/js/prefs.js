@@ -23,7 +23,7 @@ function enhancePrefs(root) {
 
 document.addEventListener("DOMContentLoaded", function () {
   enhancePrefs(document);
-  document.body.addEventListener("htmx:afterSwap", function (e) {
-    enhancePrefs(e.target);
+  document.body.addEventListener("htmx:after:swap", function (e) {
+    enhancePrefs(e.detail.ctx.target);
   });
 });

@@ -21,8 +21,8 @@
 
   // When htmx appends a row, move focus to its first field and announce it.
   if (document.body) {
-    document.body.addEventListener("htmx:afterSwap", function (e) {
-      var c = e.target;
+    document.body.addEventListener("htmx:after:swap", function (e) {
+      var c = e.detail.ctx.target;
       if (!c || REPEATABLE.indexOf(c.id) === -1) return;
       var last = c.lastElementChild;
       var field = last && last.querySelector("input, select");

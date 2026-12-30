@@ -20,7 +20,7 @@
     {
       "matchPackageNames": ["bigskysoftware/htmx"],
       "prBodyNotes": [
-        "Replace `internal/web/static/js/htmx-v{{{newVersion}}}.min.js` (delete the old `htmx-v*.min.js`) and update the version comment in `internal/web/static/static.go`."
+        "Replace `internal/web/static/js/htmx-{{{newVersion}}}.min.js` (delete the old `htmx-v*.min.js`) and update the version comment in `internal/web/static/static.go`."
       ]
     },
     {

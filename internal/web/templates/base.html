@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="light dark">
-  <!-- Stop htmx injecting its indicator <style> (we ship no indicators); an inline
-       <style> would violate the self-only CSP. -->
-  <meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
+  <!-- We ship no indicators, so htmx need not add its indicator styles.
+       Handlers answer htmx requests with fragments, so back/forward must reload the full page.
+       Error responses are plain text and must not replace page content. -->
+  <meta name="htmx-config" content='{"includeIndicatorCSS":false,"history":"reload","noSwap":[204,304,"4xx","5xx"]}'>
   <title>{{block "title" .}}Skrá{{end}}</title>
   <link rel="icon" type="image/svg+xml" href="{{static "img/skra-favicon.svg"}}">
   <script src="{{static "js/theme.js"}}"></script>
   <link rel="stylesheet" href="{{static "css/app.css"}}">
-  <script src="{{static "js/htmx-v2.0.9.min.js"}}" defer></script>
+  <script src="{{static "js/htmx-v4.0.2.min.js"}}" defer></script>
   <script src="{{static "js/photo.js"}}" defer></script>
   <script src="{{static "js/prefs.js"}}" defer></script>
   <script src="{{static "js/birthday.js"}}" defer></script>

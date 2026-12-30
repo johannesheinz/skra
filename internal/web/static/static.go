@@ -2,7 +2,7 @@
 // Everything is self-hosted and shipped inside the binary — no CDNs and no third-party origins — so the CSP can stay locked to 'self'.
 //
 // Vendored asset versions (updated manually; see README "Vendored assets"):
-//   - htmx 2.0.9            js/htmx-v2.0.9.min.js
+//   - htmx 4.0.2            js/htmx-v4.0.2.min.js
 //   - Space Grotesk 2.0.0   fonts/SpaceGrotesk-*-2.0.0.woff2
 package static
 
