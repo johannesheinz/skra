@@ -49,6 +49,10 @@ func parseCard(block string) (Record, error) {
 		return Record{}, err
 	}
 
+	if name, ok := unstablePropertyName(card); ok {
+		return Record{}, fmt.Errorf("importing: invalid property name %q", name)
+	}
+
 	fullName := strings.TrimSpace(card.PreferredValue(vcard.FieldFormattedName))
 	if fullName == "" {
 		if n := card.Name(); n != nil {
@@ -99,7 +103,27 @@ func parseCard(block string) (Record, error) {
 		return Record{}, err
 	}
 	rec.CanonicalRaw = buf.String()
+	// The codec can encode a card it cannot read back (e.g. ".x.END:y" becomes "x.END:y"); storing one would leave an unreadable contact.
+	if _, err := vcard.NewDecoder(strings.NewReader(rec.CanonicalRaw)).Decode(); err != nil {
+		return Record{}, fmt.Errorf("importing: card does not survive re-encoding: %w", err)
+	}
 	return rec, nil
+}
+
+// unstablePropertyName finds a property whose name changes on every encode/decode cycle.
+// The decoder reads a leading "." as an empty group, which the encoder omits: "...END" becomes "..END", then ".END", until the card is unreadable.
+func unstablePropertyName(card vcard.Card) (string, bool) {
+	for name, fields := range card {
+		if strings.IndexAny(name, ". \t") != 0 {
+			continue
+		}
+		for _, field := range fields {
+			if field.Group == "" {
+				return name, true
+			}
+		}
+	}
+	return "", false
 }
 
 // extractPhoto returns decoded photo bytes from a card's PHOTO, handling both the vCard 4.0 data: URI form and the 3.0 base64-encoded form.

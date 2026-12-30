@@ -42,6 +42,24 @@ func TestParseVCardsIsolatesMalformed(t *testing.T) {
 	}
 }
 
+func TestParseVCardsRejectsCardThatCannotBeReadBack(t *testing.T) {
+	for _, line := range []string{"..END:foo", "...END:foo", "....END:foo", ".x.END:foo", ". END:foo"} {
+		input := twoCards + "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Broken Card\r\nCATEGORIES:Work\r\n" + line + "\r\nEND:VCARD\r\n"
+		recs, malformed := ParseVCards([]byte(input))
+		if len(recs) != 2 || malformed != 1 {
+			t.Errorf("%q: got %d records, %d malformed; want 2 and 1", line, len(recs), malformed)
+		}
+	}
+}
+
+func TestParseVCardsKeepsCardWithBrokenNoteFolding(t *testing.T) {
+	input := "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jane Doe\r\nNOTE:Met her\r\nin Oslo. Then: see www.example.com: bye\r\nEND:VCARD\r\n"
+	recs, malformed := ParseVCards([]byte(input))
+	if len(recs) != 1 || malformed != 0 {
+		t.Errorf("got %d records, %d malformed; want 1 and 0", len(recs), malformed)
+	}
+}
+
 func TestParseVCardsStripsBOMAndPhoto(t *testing.T) {
 	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xD9}
 	b64 := base64.StdEncoding.EncodeToString(jpeg)

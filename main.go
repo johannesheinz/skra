@@ -77,20 +77,25 @@ func serve() error {
 	logger.Info("database ready", "path", cfg.DBPath)
 
 	// One-time (idempotent) backfills of the denormalized columns for contacts that predate them; each is a no-op once every row has been visited.
-	if n, err := models.BackfillBirthdays(context.Background(), database); err != nil {
-		return err
-	} else if n > 0 {
-		logger.Info("backfilled birthdays", "contacts", n)
+	backfills := []struct {
+		name string
+		run  func(context.Context, *db.DB) (int, []int64, error)
+	}{
+		{"birthdays", models.BackfillBirthdays},
+		{"sort keys", models.BackfillSortKeys},
+		{"contact categories", models.BackfillContactCategories},
 	}
-	if n, err := models.BackfillSortKeys(context.Background(), database); err != nil {
-		return err
-	} else if n > 0 {
-		logger.Info("backfilled sort keys", "contacts", n)
-	}
-	if n, err := models.BackfillContactCategories(context.Background(), database); err != nil {
-		return err
-	} else if n > 0 {
-		logger.Info("backfilled contact categories", "contacts", n)
+	for _, backfill := range backfills {
+		updated, unreadable, err := backfill.run(context.Background(), database)
+		if err != nil {
+			return err
+		}
+		if updated > 0 {
+			logger.Info("backfilled "+backfill.name, "contacts", updated)
+		}
+		if len(unreadable) > 0 {
+			logger.Warn("backfill found contacts with an unreadable vcard", "backfill", backfill.name, "contact_ids", unreadable)
+		}
 	}
 
 	server, err := web.New(cfg, database, logger)

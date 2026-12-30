@@ -92,7 +92,7 @@ func TestBackfillBirthdays(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := models.BackfillBirthdays(ctx, d)
+	n, _, err := models.BackfillBirthdays(ctx, d)
 	if err != nil {
 		t.Fatalf("BackfillBirthdays: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestBackfillBirthdays(t *testing.T) {
 		t.Errorf("backfilled birthday = %q, want 1985-06-15", bday)
 	}
 	// Idempotent: a second run finds no NULLs.
-	if n, err := models.BackfillBirthdays(ctx, d); err != nil || n != 0 {
+	if n, _, err := models.BackfillBirthdays(ctx, d); err != nil || n != 0 {
 		t.Errorf("second backfill = (%d, %v), want (0, nil)", n, err)
 	}
 }

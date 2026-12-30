@@ -196,3 +196,10 @@ func TestMergeDetailsUnionsAndFillsBlanks(t *testing.T) {
 		t.Errorf("categories = %+v, want 2 unioned", got.Categories)
 	}
 }
+
+func TestEncodeMergedRefusesUnreadableResult(t *testing.T) {
+	existing := "BEGIN:VCARD\r\nVERSION:4.0\r\n..END:foo\r\nFN:Jane\r\nEND:VCARD\r\n"
+	if raw, err := EncodeMerged(existing, Details{FormattedName: "Jane"}, "uid-1"); err == nil {
+		t.Errorf("EncodeMerged returned an unreadable card: %q", raw)
+	}
+}
