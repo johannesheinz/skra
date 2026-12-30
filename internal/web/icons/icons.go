@@ -13,7 +13,7 @@ import (
 
 // Version is the vendored lucide-static release.
 // Bump it together with the SVGs under svg/ (and the README "Vendored assets" table).
-const Version = "1.22.0"
+const Version = "1.97.0"
 
 //go:embed svg/*.svg
 var files embed.FS
