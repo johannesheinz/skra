@@ -14,8 +14,9 @@ Release convention: patch bumps are committed untagged; minor bumps get an annot
    ```
 2. **Decide the bump.** Read the current `const Version` in `main.go`. If the user gave a version or bump type in the arguments, use it; otherwise summarize the commits since the last release (`git log $(git describe --tags --abbrev=0)..HEAD --oneline`) and ask: patch (fixes, docs, internal) or minor (user-visible features).
 3. **Bump.** Edit `const Version` in `main.go` to the new `X.Y.Z` (minor bump resets patch to 0).
-4. **Commit.** Message style matches history, e.g. `Release X.Y.Z: <one-line summary>`.
-5. **Tag (minor only).** `git tag -a vX.Y.Z -m "Release X.Y.Z"`.
-6. **Confirm, then push.** Show the user the commit, the tag (if any), and what pushing will trigger (tag push → Docker image and GitHub Release). Push only after explicit confirmation: `git push` and, for minor releases, `git push origin vX.Y.Z`.
+4. **Open a PR.** Commit on a branch `release/X.Y.Z` and open a pull request titled `Release X.Y.Z: <one-line summary>`. The PR is squashed, so its description becomes the commit message on `main`.
+5. **Wait for the merge.** Then update `main` and check that CI passed on the merged commit.
+6. **Tag (minor only).** Tag the merged commit on `main`, never the branch commit, which squashing leaves behind: `git tag -a vX.Y.Z` with `Release X.Y.Z` and the release notes as the message.
+7. **Confirm, then push the tag.** Show the user the commit, the tag, and what pushing triggers (Docker image and GitHub Release). Push only after explicit confirmation: `git push origin vX.Y.Z`.
 
 Never push without confirmation, and never tag a patch release.

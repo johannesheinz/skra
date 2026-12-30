@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the release version of Skrá.
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 func main() {
 	if err := run(os.Args); err != nil {
